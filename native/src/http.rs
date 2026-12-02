@@ -153,12 +153,22 @@ impl CatalogoHttp {
             )
         })?;
         if codigo != 200 {
-            return Err(io::Error::other(format!(
-                "El Catálogo devolvió HTTP {codigo}."
-            )));
+            let clase = if codigo == 404 {
+                io::ErrorKind::NotFound
+            } else {
+                io::ErrorKind::Other
+            };
+            return Err(io::Error::new(
+                clase,
+                format!("El servidor devolvió HTTP {codigo}."),
+            ));
         }
         Ok(req)
     }
+}
+
+pub fn consultar_publicacion(ruta: &str, limite: Instant) -> io::Result<String> {
+    CatalogoHttp::conectar("api.github.com")?.consultar(ruta, limite)
 }
 
 pub fn descargar(

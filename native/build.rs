@@ -20,9 +20,29 @@ fn main() {
                 .max()
         })
         .unwrap_or_else(|| PathBuf::from("rc.exe"));
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("pointpc.res");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
+    let version = if patch == "0" {
+        format!("{major}.{minor}")
+    } else {
+        format!("{major}.{minor}.{patch}")
+    };
+    fs::write(
+        out_dir.join("pointpc-version.h"),
+        format!(
+            "#define POINTPC_VERSION {major},{minor},{patch},0\n\
+             #define POINTPC_FILE_VERSION \"{major}.{minor}.{patch}.0\\0\"\n\
+             #define POINTPC_PRODUCT_VERSION \"{version}\\0\"\n"
+        ),
+    )
+    .expect("No se pudo generar la versión de PointPC para rc.exe");
+    let output = out_dir.join("pointpc.res");
     let status = Command::new(rc)
-        .args(["/nologo", "/fo"])
+        .args(["/nologo", "/i"])
+        .arg(&out_dir)
+        .arg("/fo")
         .arg(&output)
         .arg("pointpc.rc")
         .status()

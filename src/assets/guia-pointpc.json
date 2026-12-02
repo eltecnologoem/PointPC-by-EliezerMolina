@@ -55,6 +55,7 @@
     "parrafos": [
       "PointPC.exe contiene la app, los recursos y esta guía. Puedes copiar solo ese archivo y abrirlo sin instalar PointPC. La guía funciona sin conexión.",
       "La versión portable usa componentes de Windows 10 y 11 x64. Necesita Internet para consultar fuentes en línea y obtener los controladores para tu equipo.",
+      "Actualizaciones consulta GitHub al iniciar. Si ves una versión más reciente, pulsa el aviso y elige Descargar ZIP. Extrae el archivo, cierra PointPC y abre el nuevo ejecutable.",
       "Descarga PointPC desde eliezermolina.org/recursos/point-pc. Windows muestra al editor de una publicación firmada en Propiedades → Firmas digitales. Verificar PointPC muestra el estado de la firma y la huella SHA-256 del ejecutable.",
       "El SHA-256 del ZIP permite comprobar la descarga si lo comparas con el valor publicado en el sitio oficial."
     ]

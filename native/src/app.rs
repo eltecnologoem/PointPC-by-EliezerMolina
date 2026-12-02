@@ -1,5 +1,6 @@
 use crate::{
     SUBTITULO, TITULO,
+    actualizacion::{self, Estado as EstadoActualizacion},
     historial::{self, Historial, Intento},
     inventario::{self, Dispositivo, Inventario},
     mantenimiento::{self, Limpieza, Plan, Tipo},
@@ -69,7 +70,10 @@ pub fn abrir(inicio: InicioApp, solo_revision: bool) -> Resultado<()> {
             estilo(&cc.egui_ctx);
             let mut app = PointPc::nuevo(solo_revision);
             match inicio {
-                InicioApp::Normal => app.comprobar_equipo(&cc.egui_ctx),
+                InicioApp::Normal => {
+                    app.comprobar_equipo(&cc.egui_ctx);
+                    app.actualizacion.consultar(&cc.egui_ctx);
+                }
                 InicioApp::Captura {
                     archivo,
                     revisar,
@@ -285,6 +289,8 @@ struct PointPc {
     mostrar_guia: bool,
     informe: Option<PathBuf>,
     ver_origen: bool,
+    actualizacion: EstadoActualizacion,
+    ver_actualizaciones: bool,
 }
 
 impl PointPc {
@@ -335,6 +341,8 @@ impl PointPc {
             mostrar_guia: false,
             informe: None,
             ver_origen: false,
+            actualizacion: EstadoActualizacion::default(),
+            ver_actualizaciones: false,
         }
     }
 
@@ -955,6 +963,7 @@ impl eframe::App for PointPc {
             self.salir(ctx);
         }
         self.resolver(ctx);
+        self.actualizacion.recibir();
         if self.trabajo.is_some() || self.prueba.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
@@ -1110,6 +1119,25 @@ impl eframe::App for PointPc {
                         false,
                     ) {
                         self.ver_origen = true;
+                    }
+                    let nueva = match &self.actualizacion {
+                        EstadoActualizacion::Disponible(p) => {
+                            Some(format!("{} disponible", p.etiqueta))
+                        }
+                        _ => None,
+                    };
+                    if boton(
+                        ui,
+                        true,
+                        "download",
+                        nueva.as_deref().unwrap_or("Actualizaciones"),
+                        "Consulta si hay una versión nueva de PointPC y abre su descarga oficial.",
+                        nueva.is_some(),
+                    ) {
+                        self.ver_actualizaciones = true;
+                        if nueva.is_none() {
+                            self.actualizacion.consultar(ctx);
+                        }
                     }
                     if self.trabajo.is_some()
                         && boton(
@@ -1784,7 +1812,67 @@ impl PointPc {
         ui.label(RichText::new("El adaptador puede desconectarse durante el cambio. Windows indicará si hace falta reiniciar.").color(TENUE)).id
     }
 
+    fn mostrar_actualizaciones(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Actualizaciones de PointPC")
+            .open(&mut self.ver_actualizaciones)
+            .default_width(455.0)
+            .show(ctx, |ui| {
+                ui.label(format!("Tu versión · {}", actualizacion::etiqueta_actual()));
+                match &self.actualizacion {
+                    EstadoActualizacion::Pendiente => {}
+                    EstadoActualizacion::Consultando(_) => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().color(ACENTO));
+                            ui.label("Buscando la última versión publicada…");
+                        });
+                    }
+                    EstadoActualizacion::AlDia => {
+                        ui.label("Ya tienes la última versión publicada.");
+                    }
+                    EstadoActualizacion::SinPublicacion => {
+                        ui.label("Todavía no hay una versión pública disponible en GitHub.");
+                    }
+                    EstadoActualizacion::Error => {
+                        ui.label("No pudimos comprobar la última versión. Puedes reintentar.");
+                    }
+                    EstadoActualizacion::Disponible(p) => {
+                        ui.heading(format!("PointPC {} está disponible", p.etiqueta));
+                        ui.label("Descarga el ZIP, extráelo y abre el nuevo PointPC.exe.");
+                        if boton(
+                            ui,
+                            true,
+                            "download",
+                            "Descargar ZIP",
+                            "Abre la descarga oficial de esta versión en tu navegador.",
+                            true,
+                        ) && let Err(error) = sistema::abrir_ruta(&p.descarga)
+                        {
+                            self.mensaje = format!("No se pudo abrir la descarga. {error}");
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.hyperlink_to("Notas de la versión", &p.notas);
+                            ui.hyperlink_to("Huellas SHA-256", &p.huellas);
+                        });
+                        return;
+                    }
+                }
+                if boton(
+                    ui,
+                    !matches!(self.actualizacion, EstadoActualizacion::Consultando(_)),
+                    "refresh",
+                    "Volver a consultar",
+                    "Comprueba de nuevo la última publicación oficial.",
+                    false,
+                ) {
+                    self.actualizacion.consultar(ctx);
+                }
+            });
+    }
+
     fn dialogos(&mut self, ctx: &egui::Context) {
+        if self.ver_actualizaciones {
+            self.mostrar_actualizaciones(ctx);
+        }
         if self.mostrar_guia {
             egui::Window::new("Manual de PointPC")
                 .open(&mut self.mostrar_guia)
@@ -1810,7 +1898,7 @@ impl PointPc {
                 .open(&mut self.ver_origen)
                 .default_width(545.0)
                 .show(ctx, |ui| {
-                    ui.label(format!("{TITULO} · v1.0"));
+                    ui.label(format!("{TITULO} · {}", actualizacion::etiqueta_actual()));
                     if let Ok(exe) = std::env::current_exe() {
                         ui.label(match sistema::firma(&exe) {
                             Ok(firma) => format!("Firma comprobada por Windows · {firma}"),

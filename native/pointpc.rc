@@ -1,8 +1,10 @@
+#include "pointpc-version.h"
+
 1 24 "pointpc.manifest"
 
 1 VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION POINTPC_VERSION
+ PRODUCTVERSION POINTPC_VERSION
  FILEOS 0x40004
  FILETYPE 0x1
 BEGIN
@@ -12,11 +14,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Eliezer Molina\0"
             VALUE "FileDescription", "PointPC by EliezerMolina\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileVersion", POINTPC_FILE_VERSION
             VALUE "InternalName", "PointPC\0"
             VALUE "OriginalFilename", "PointPC.exe\0"
             VALUE "ProductName", "PointPC by EliezerMolina\0"
-            VALUE "ProductVersion", "1.0\0"
+            VALUE "ProductVersion", POINTPC_PRODUCT_VERSION
         END
     END
     BLOCK "VarFileInfo"
