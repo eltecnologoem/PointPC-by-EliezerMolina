@@ -17,7 +17,7 @@ PointPC es una aplicación portable para Windows. Revisa el equipo, descarga con
 
 **Optimizar** te muestra primero las versiones, las fuentes y los residuos detectados. Puedes cambiar la selección antes de autorizar el plan. **Buscar residuos** permite reanalizar, seleccionar en lote y revisar el informe de limpieza. Marca los dispositivos que ya retiraste. Los paquetes elegibles se respaldan antes de retirarlos y los nombres de red solo se simplifican si el nombre base está disponible.
 
-Selecciona una fila con incidencias para ver recomendaciones según el código de Windows. Si falla una descarga o instalación, reintenta la fase correspondiente. **Volver al anterior** usa la versión que Windows conserva. **Reinstalar selección** vuelve a aplicar el controlador del almacén de Windows para los dispositivos seleccionados.
+Selecciona una fila con incidencias para ver recomendaciones según el código de Windows. Si falla una descarga o instalación, reintenta la fase correspondiente. **Ver opciones de recuperación** compara la versión activa con el respaldo de Windows, si existe, y los paquetes anteriores compatibles que siguen en su almacén. **Aplicar esta versión** autoriza el cambio mostrado. **Reinstalar selección** vuelve a aplicar el controlador actual de los dispositivos seleccionados.
 
 PointPC guarda el resultado de la instalación en el historial local del usuario. Si un adaptador de red sigue con código 10, al volver a abrir la app verás **Diagnóstico del dispositivo** con el estado actual y el último intento disponible. La búsqueda ofrece versiones nuevas y deja fuera la versión activa mientras persiste el código 10.
 

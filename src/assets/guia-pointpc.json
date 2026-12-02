@@ -36,7 +36,7 @@
       "Selecciona la fila con error y lee la sugerencia debajo de la tabla. PointPC permite reintentar la descarga o la instalación de los paquetes pendientes.",
       "PointPC guarda localmente la versión y el estado que Windows informa tras instalar. Si el adaptador de red sigue con código 10 al abrir PointPC, verás el diagnóstico. La búsqueda deja fuera la versión que ya está activa.",
       "Si Windows pide reiniciar, reinicia y pulsa Volver a revisar para confirmar el estado.",
-      "Si un dispositivo dejó de funcionar tras una actualización, selecciona su fila y elige Volver al anterior. Windows puede restaurar el controlador cuando conserva una versión previa. Reinstalar selección vuelve a aplicar los controladores actuales del almacén de Windows."
+      "Si un dispositivo dejó de funcionar tras una actualización, elige Ver opciones de recuperación. La vista previa muestra el respaldo de Windows cuando existe y los paquetes anteriores compatibles que conserva su almacén. Comprueba el cambio de versión antes de pulsar Aplicar esta versión. Reinstalar selección vuelve a aplicar los controladores actuales."
     ]
   },
   {

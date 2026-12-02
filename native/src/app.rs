@@ -1,10 +1,11 @@
 use crate::{
     SUBTITULO, TITULO,
-    historial::{Historial, Intento},
+    historial::{self, Historial, Intento},
     inventario::{self, Dispositivo, Inventario},
     mantenimiento::{self, Limpieza, Plan, Tipo},
     ofertas::{self, Propuesta},
     paquetes::{self, Instalacion, Paquete, Preparado},
+    recuperacion::{self, Respaldo},
     sistema::{self, Resultado},
 };
 use eframe::egui::{self, Button, Color32, Frame, RichText, Ui, Vec2};
@@ -39,6 +40,10 @@ pub enum InicioApp {
         historial: Option<PathBuf>,
     },
     Optimizar(PathBuf),
+    Recuperacion {
+        instancia: String,
+        captura: Option<PathBuf>,
+    },
 }
 
 pub fn abrir(inicio: InicioApp, solo_revision: bool) -> Resultado<()> {
@@ -85,6 +90,25 @@ pub fn abrir(inicio: InicioApp, solo_revision: bool) -> Resultado<()> {
                 InicioApp::Optimizar(archivo) => {
                     app.revisar(&cc.egui_ctx, true);
                     app.informe_vista_previa = Some(archivo);
+                }
+                InicioApp::Recuperacion { instancia, captura } => {
+                    let inv = inventario::revisar(false)?;
+                    let d = inv
+                        .dispositivos
+                        .iter()
+                        .find(|d| d.instancia.eq_ignore_ascii_case(&instancia))
+                        .cloned()
+                        .ok_or_else(|| {
+                            std::io::Error::other("El dispositivo ya no aparece en Windows.")
+                        })?;
+                    app.inventario = Some(inv);
+                    app.mostrar_diagnostico(d.instancia.clone());
+                    app.preparar_recuperacion(d, &cc.egui_ctx);
+                    app.prueba = captura.map(|archivo| PruebaVentana {
+                        archivo,
+                        inicio: Instant::now(),
+                        captura_pedida: false,
+                    });
                 }
             }
             Ok(Box::new(app))
@@ -177,7 +201,8 @@ enum Terminado {
     Instalacion(Vec<(String, Resultado<Instalacion>)>, Option<Inventario>),
     Plan(Plan),
     Limpieza(Limpieza, Plan),
-    Recuperacion(bool, Inventario),
+    VistaRecuperacion(recuperacion::Plan),
+    Recuperacion(Intento, Inventario, Option<String>),
 }
 
 enum Evento {
@@ -223,7 +248,7 @@ enum Confirmar {
     Instalar,
     Optimizar,
     Limpiar,
-    Recuperar(Dispositivo),
+    Recuperar(recuperacion::Plan, usize),
     Reinstalar,
 }
 
@@ -352,6 +377,13 @@ impl PointPc {
         self.iniciar(Fase::Revision, ctx, |_, _| {
             Ok(Terminado::Inventario(inventario::revisar(false)?))
         });
+    }
+
+    fn preparar_recuperacion(&mut self, d: Dispositivo, ctx: &egui::Context) {
+        self.iniciar(Fase::Recuperacion, ctx, move |_, _| {
+            Ok(Terminado::VistaRecuperacion(recuperacion::consultar(&d)?))
+        });
+        self.mensaje = "Comprobando las versiones compatibles que Windows conserva…".into();
     }
 
     fn dispositivo_para_diagnostico(&self) -> Option<&Dispositivo> {
@@ -869,20 +901,27 @@ impl PointPc {
                 self.seleccion_residuos.clear();
                 self.aplicar_optimizacion = false;
             }
-            Terminado::Recuperacion(reinicio, inv) => {
+            Terminado::VistaRecuperacion(plan) => {
+                if !cancelado {
+                    self.confirmacion = Some(Confirmar::Recuperar(plan, 0));
+                    self.mensaje = "Vista previa de recuperación.".into();
+                }
+            }
+            Terminado::Recuperacion(intento, inv, aviso) => {
                 self.inventario = Some(inv);
                 self.propuestas.clear();
                 self.preparados.clear();
                 self.busqueda_para.clear();
                 self.completados.clear();
                 self.estados.clear();
-                self.reinicio |= reinicio;
-                self.mensaje = if reinicio {
-                    "Windows restauró el controlador anterior. Reinicia para completar.".into()
-                } else {
-                    "Windows restauró el controlador anterior. Ya puedes revisar el resultado."
-                        .into()
-                };
+                self.reinicio |= intento.reinicio;
+                self.estados
+                    .insert(intento.instancia.clone(), intento.estado());
+                self.mensaje = intento.estado();
+                if let Some(aviso) = aviso {
+                    self.mensaje.push_str(&format!(" {aviso}"));
+                }
+                self.historial.incorporar(&[intento]);
             }
         }
         if cancelado {
@@ -955,6 +994,12 @@ impl eframe::App for PointPc {
                         &serde_json::json!({
                             "ventana": TITULO, "version": env!("CARGO_PKG_VERSION"), "captura": resultado.is_ok(), "ancho": ancho, "alto": alto,
                             "en_diagnostico": matches!(self.vista, Vista::Diagnostico),
+                            "recuperacion": match &self.confirmacion {
+                                Some(Confirmar::Recuperar(plan, indice)) => Some(serde_json::json!({
+                                    "plan": plan, "seleccion": plan.opciones.get(*indice), "puede_aplicar": self.administrador
+                                })),
+                                _ => None
+                            },
                             "diagnostico": d.map(|d| serde_json::json!({
                                 "nombre": d.nombre, "codigo": d.codigo_problema, "version": d.version_instalada,
                                 "seleccionado": self.seleccion.contains(&d.instancia),
@@ -1154,23 +1199,55 @@ impl PointPc {
             ui.label("El dispositivo ya no aparece en el inventario actual de Windows.");
         }
         ui.horizontal_wrapped(|ui| {
-            if boton(ui, libre, "refresh", "Comprobar estado", "Vuelve a leer la versión y el estado del dispositivo.", true) {
+            if boton(
+                ui,
+                libre,
+                "refresh",
+                "Comprobar estado",
+                "Vuelve a leer la versión y el estado del dispositivo.",
+                true,
+            ) {
                 self.comprobar_equipo(ctx);
             }
-            if boton(ui, libre, "scan", "Ver controladores", "Abre la revisión para buscar versiones nuevas y ver otros dispositivos.", false) {
+            if boton(
+                ui,
+                libre,
+                "scan",
+                "Ver controladores",
+                "Abre la revisión para buscar versiones nuevas y ver otros dispositivos.",
+                false,
+            ) {
                 self.revisar(ctx, false);
             }
             if let Some(d) = &d {
-                if boton(ui, true, "select", "Copiar diagnóstico", "Copia la versión, el código de Windows y los IDs de hardware.", false) {
-                    ctx.copy_text(format!("{}\nControlador: {}\nCódigo de Windows: {}\n{}", d.nombre,
+                if boton(
+                    ui,
+                    true,
+                    "select",
+                    "Copiar diagnóstico",
+                    "Copia la versión, el código de Windows y los IDs de hardware.",
+                    false,
+                ) {
+                    ctx.copy_text(format!(
+                        "{}\nControlador: {}\nCódigo de Windows: {}\n{}",
+                        d.nombre,
                         d.version_instalada.as_deref().unwrap_or("—"),
-                        d.codigo_problema.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                        d.ids_hardware.join("\n")));
+                        d.codigo_problema
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "—".into()),
+                        d.ids_hardware.join("\n")
+                    ));
                     self.mensaje = "Diagnóstico copiado.".into();
                 }
-                if boton(ui, libre && self.administrador && mantenimiento::recuperable(d) && !self.reinicio,
-                    "refresh", "Volver al anterior", "Solicita a Windows la versión anterior que conserve. Antes verás una confirmación.", false) {
-                    self.confirmacion = Some(Confirmar::Recuperar(d.clone()));
+                if boton(
+                    ui,
+                    libre && mantenimiento::recuperable(d) && !self.reinicio,
+                    "refresh",
+                    "Ver opciones de recuperación",
+                    "Compara la versión activa con el respaldo y las versiones compatibles.",
+                    false,
+                ) {
+                    self.preparar_recuperacion(d.clone(), ctx);
                 }
             }
         });
@@ -1513,9 +1590,9 @@ impl PointPc {
                 if boton(ui, !d.ids_hardware.is_empty(), "select", "Copiar ID", "Copia los identificadores oficiales del dispositivo seleccionado.", false) {
                     ctx.copy_text(d.ids_hardware.join("\n")); self.mensaje = "ID de hardware copiado.".into();
                 }
-                if boton(ui, libre && self.administrador && mantenimiento::recuperable(d) && !self.reinicio, "refresh", "Volver al anterior",
-                    "Pide a Windows recuperar el controlador anterior del dispositivo seleccionado.", false) {
-                    self.confirmacion = Some(Confirmar::Recuperar(d.clone()));
+                if boton(ui, libre && mantenimiento::recuperable(d) && !self.reinicio, "refresh", "Ver opciones de recuperación",
+                    "Compara la versión activa con el respaldo y las versiones compatibles.", false) {
+                    self.preparar_recuperacion(d.clone(), ctx);
                 }
             }
             let reinstalables = self.inventario.iter().flat_map(|i| &i.dispositivos).any(|d| self.seleccion.contains(&d.instancia)
@@ -1647,6 +1724,66 @@ impl PointPc {
             });
     }
 
+    fn mostrar_plan_recuperacion(
+        &self,
+        ui: &mut Ui,
+        plan: &recuperacion::Plan,
+        indice: &mut usize,
+    ) -> egui::Id {
+        ui.strong(&plan.dispositivo.nombre);
+        ui.label(format!(
+            "Versión activa · {} ({})",
+            plan.dispositivo
+                .version_instalada
+                .as_deref()
+                .unwrap_or("por confirmar"),
+            plan.dispositivo.inf.as_deref().unwrap_or("—")
+        ));
+        ui.label(match plan.respaldo {
+            Respaldo::Confirmado => "Windows confirmó un respaldo de reversión.",
+            Respaldo::Ausente => "Windows no tiene un respaldo de reversión para este dispositivo.",
+            Respaldo::SinVerificar => {
+                "PointPC no pudo verificar un respaldo de reversión de Windows."
+            }
+        });
+        if plan.opciones.is_empty() {
+            return ui
+                .label("Windows no mostró versiones que se puedan aplicar desde esta vista.")
+                .id;
+        }
+        ui.separator();
+        ui.strong("Versiones disponibles en el almacén de Windows");
+        egui::ScrollArea::vertical()
+            .max_height(165.0)
+            .show(ui, |ui| {
+                for (i, o) in plan.opciones.iter().enumerate() {
+                    let origen = if o.respaldo {
+                        "Respaldo de Windows"
+                    } else {
+                        "Paquete compatible"
+                    };
+                    ui.radio_value(indice, i, format!("{} ({}) · {origen}", o.version, o.inf));
+                }
+            });
+        if let Some(opcion) = plan.opciones.get(*indice) {
+            let actual = plan.dispositivo.version_instalada.as_deref().unwrap_or("—");
+            ui.label(
+                RichText::new(format!(
+                    "Cambio propuesto · de {actual} a {}",
+                    opcion.version
+                ))
+                .strong(),
+            );
+            if opcion.respaldo {
+                ui.label("Windows puede retirar el paquete sustituido si ningún otro dispositivo lo usa.");
+            }
+        }
+        if !self.administrador {
+            ui.label(RichText::new("Vista de solo lectura. Windows pide permiso de administrador para aplicar una versión.").color(TENUE));
+        }
+        ui.label(RichText::new("El adaptador puede desconectarse durante el cambio. Windows indicará si hace falta reiniciar.").color(TENUE)).id
+    }
+
     fn dialogos(&mut self, ctx: &egui::Context) {
         if self.mostrar_guia {
             egui::Window::new("Manual de PointPC")
@@ -1713,11 +1850,15 @@ impl PointPc {
             Confirmar::Instalar => "Autorizar instalación",
             Confirmar::Optimizar => "Aplicar el plan de optimización",
             Confirmar::Limpiar => "Limpiar residuos seleccionados",
-            Confirmar::Recuperar(_) => "Volver al controlador anterior",
+            Confirmar::Recuperar(_, _) => "Vista previa de recuperación",
             Confirmar::Reinstalar => "Reinstalar controladores seleccionados",
         };
         let mut aprobar = false;
         let mut cancelar = false;
+        let mut opcion_recuperacion = match &accion {
+            Confirmar::Recuperar(_, i) => *i,
+            _ => 0,
+        };
         let respuesta = egui::Modal::new(egui::Id::new("confirmar")).show(ctx, |ui| {
             ui.set_width(515.0);
             ui.heading(titulo);
@@ -1726,7 +1867,7 @@ impl PointPc {
                 Confirmar::Optimizar => ui.label(format!("{} controladores seleccionados y {} cambios de limpieza. PointPC aplicará el plan revisado.",
                     self.seleccion.iter().filter(|id| self.propuestas.contains_key(*id)).count(), self.seleccion_residuos.len())).id,
                 Confirmar::Limpiar => ui.label(format!("PointPC volverá a comprobar los {} elementos seleccionados y guardará respaldo de los paquetes retirados.", self.seleccion_residuos.len())).id,
-                Confirmar::Recuperar(d) => ui.label(format!("Windows buscará una versión anterior para {}.", d.nombre)).id,
+                Confirmar::Recuperar(plan, _) => self.mostrar_plan_recuperacion(ui, plan, &mut opcion_recuperacion),
                 Confirmar::Reinstalar => ui.label("Windows volverá a aplicar los paquetes de los dispositivos seleccionados que conserva en su almacén.").id,
                 Confirmar::Descarga(_) => ui.label("Revisa los términos. El botón de confirmación acepta los términos de estos paquetes y comienza la descarga.").id,
             };
@@ -1744,12 +1885,18 @@ impl PointPc {
             }
             ui.horizontal(|ui| {
                 cancelar = boton(ui, true, "close", "Cancelar", "Vuelve al resumen sin aplicar cambios.", false);
-                let texto = if !licencias.is_empty() { "Aceptar términos y continuar" } else { "Confirmar" };
-                aprobar = boton(ui, true, "select", texto, "Autoriza únicamente la selección mostrada.", true);
+                let (texto, permitido) = if let Confirmar::Recuperar(plan, _) = &accion {
+                    ("Aplicar esta versión", self.administrador && !self.reinicio && plan.opciones.get(opcion_recuperacion).is_some())
+                } else if !licencias.is_empty() { ("Aceptar términos y continuar", true) } else { ("Confirmar", true) };
+                aprobar = boton(ui, permitido, "select", texto, "Autoriza únicamente la selección mostrada.", true);
             });
         });
         if cancelar || respuesta.should_close() {
             self.confirmacion = None;
+        } else if !aprobar {
+            if let Some(Confirmar::Recuperar(_, indice)) = &mut self.confirmacion {
+                *indice = opcion_recuperacion;
+            }
         }
         if !aprobar {
             return;
@@ -1763,13 +1910,50 @@ impl PointPc {
                 self.descargar(ctx, preparar, true);
             }
             Confirmar::Limpiar => self.limpiar(ctx),
-            Confirmar::Recuperar(d) => self.iniciar(Fase::Recuperacion, ctx, move |_, _| {
-                let reinicio = mantenimiento::recuperar(&d)?;
-                Ok(Terminado::Recuperacion(
-                    reinicio,
-                    inventario::revisar(false)?,
-                ))
-            }),
+            Confirmar::Recuperar(plan, _) => {
+                let Some(opcion) = plan.opciones.get(opcion_recuperacion).cloned() else {
+                    return;
+                };
+                let ruta = self.ruta_historial.clone();
+                self.iniciar(Fase::Recuperacion, ctx, move |_, _| {
+                    let reinicio = mantenimiento::recuperar(&plan, &opcion)?;
+                    let inv = inventario::revisar(false)?;
+                    let despues = inv
+                        .dispositivos
+                        .iter()
+                        .find(|d| d.instancia == plan.dispositivo.instancia);
+                    let verificado = despues.is_some_and(|d| {
+                        d.version_instalada.as_deref() == Some(opcion.version.as_str())
+                            && d.inf
+                                .as_deref()
+                                .is_some_and(|inf| inf.eq_ignore_ascii_case(&opcion.inf))
+                    });
+                    let aviso_version = (!reinicio && !verificado).then(|| {
+                        "Windows no informó la versión elegida como activa después del cambio."
+                            .to_owned()
+                    });
+                    let intento = Intento::observar(
+                        &plan.dispositivo,
+                        despues,
+                        Some(&opcion.version),
+                        reinicio,
+                        aviso_version.as_deref(),
+                    );
+                    let aviso = ruta
+                        .as_deref()
+                        .and_then(|r| historial::guardar(r, std::slice::from_ref(&intento)).err())
+                        .map(|e| format!("No se guardó el resultado de la recuperación. {e}"));
+                    let avisos = [aviso_version, aviso]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>();
+                    Ok(Terminado::Recuperacion(
+                        intento,
+                        inv,
+                        (!avisos.is_empty()).then(|| avisos.join(" ")),
+                    ))
+                });
+            }
             Confirmar::Reinstalar => {
                 let ds: Vec<_> = self
                     .inventario

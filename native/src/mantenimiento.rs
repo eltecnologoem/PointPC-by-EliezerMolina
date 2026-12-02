@@ -1,6 +1,7 @@
 use crate::{
     inventario::{self, Dispositivo, Inventario},
     ofertas, paquetes,
+    recuperacion::{self, DispositivoSetup},
     sistema::{self, Resultado},
 };
 use serde::Serialize;
@@ -19,8 +20,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Devices::DeviceAndDriverInstallation::{
-            DiRollbackDriver, ROLLBACK_FLAG_NO_UI, SP_DEVINFO_DATA, SetupDiCreateDeviceInfoList,
-            SetupDiDestroyDeviceInfoList, SetupDiOpenDeviceInfoW,
+            DiRollbackDriver, ROLLBACK_FLAG_NO_UI, SP_DRVINFO_DATA_V2_W,
         },
         Foundation::SYSTEMTIME,
         NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2},
@@ -642,53 +642,39 @@ pub fn recuperable(d: &Dispositivo) -> bool {
         )
 }
 
-pub fn recuperar(d: &Dispositivo) -> Resultado<bool> {
+pub fn recuperar(plan: &recuperacion::Plan, opcion: &recuperacion::Opcion) -> Resultado<bool> {
     if !sistema::es_administrador() {
         return Err("Windows requiere permiso de administrador.".into());
     }
-    let lista = inventario::revisar(false)?;
-    let actual = lista
-        .dispositivos
-        .iter()
-        .find(|a| {
-            a.instancia == d.instancia
-                && recuperable(a)
-                && a.inf == d.inf
-                && a.version_instalada == d.version_instalada
-        })
-        .ok_or("El controlador activo cambió. Vuelve a revisar.")?;
-    if actual.clase.as_deref() == Some("System")
-        && !paquetes_oem()?.iter().any(|p| {
-            p.elegible()
-                && actual
-                    .inf
-                    .as_deref()
-                    .is_some_and(|inf| inf.eq_ignore_ascii_case(&p.publicado))
-        })
-    {
-        return Err("Windows debe conservar este controlador del sistema.".into());
+    let vigente = recuperacion::consultar(&plan.dispositivo)?;
+    if !vigente.opciones.contains(opcion) {
+        return Err("Cambió la opción de recuperación. Abre una nueva vista previa.".into());
     }
-    let set = unsafe { SetupDiCreateDeviceInfoList(null(), null_mut()) };
-    if set == -1 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    struct Set(isize);
-    impl Drop for Set {
-        fn drop(&mut self) {
-            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+    let actual = &vigente.dispositivo;
+    if actual.clase.as_deref() == Some("System") {
+        let oem = paquetes_oem()?;
+        let permitido = |inf: &str| {
+            oem.iter()
+                .any(|p| p.elegible() && inf.eq_ignore_ascii_case(&p.publicado))
+        };
+        if !actual.inf.as_deref().is_some_and(permitido) || !permitido(&opcion.inf) {
+            return Err("Windows debe conservar este controlador del sistema.".into());
         }
     }
-    let _set = Set(set);
-    let id = sistema::texto_w(&actual.instancia);
-    let mut datos = SP_DEVINFO_DATA {
-        cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-        ..Default::default()
-    };
-    if unsafe { SetupDiOpenDeviceInfoW(set, id.as_ptr(), null_mut(), 0, &mut datos) } == 0 {
-        return Err(std::io::Error::last_os_error().into());
+    if !opcion.respaldo {
+        return instalar_version_almacen(actual, &opcion.inf, &opcion.version);
     }
+    let setup = DispositivoSetup::abrir(&actual.instancia)?;
     let mut reinicio = 0;
-    if unsafe { DiRollbackDriver(set, &datos, null_mut(), ROLLBACK_FLAG_NO_UI, &mut reinicio) } == 0
+    if unsafe {
+        DiRollbackDriver(
+            setup.set,
+            &setup.datos,
+            null_mut(),
+            ROLLBACK_FLAG_NO_UI,
+            &mut reinicio,
+        )
+    } == 0
     {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() == Some(259) {
@@ -723,12 +709,6 @@ pub fn reinstalar(
 }
 
 fn reinstalar_uno(d: &Dispositivo, oem: &[Controlador]) -> Resultado<bool> {
-    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        DI_ENUMSINGLEINF, DI_QUIETINSTALL, DIIDFLAG_NOFINISHINSTALLUI, DiInstallDevice,
-        SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SPDIT_COMPATDRIVER,
-        SetupDiBuildDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW,
-        SetupDiSetDeviceInstallParamsW, SetupGetInfDriverStoreLocationW,
-    };
     let actual = inventario::revisar(false)?
         .dispositivos
         .into_iter()
@@ -750,11 +730,24 @@ fn reinstalar_uno(d: &Dispositivo, oem: &[Controlador]) -> Resultado<bool> {
     {
         return Err("Windows debe conservar este controlador del sistema.".into());
     }
-    if !inf.ends_with(".inf")
-        || !inf
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
+    let version = actual
+        .version_instalada
+        .as_deref()
+        .ok_or("Windows no informa la versión activa.")?;
+    instalar_version_almacen(&actual, inf, version)
+}
+
+pub(crate) fn localizar_version_almacen(
+    d: &Dispositivo,
+    inf: &str,
+    version: &str,
+) -> Resultado<(DispositivoSetup, SP_DRVINFO_DATA_V2_W)> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DI_ENUMSINGLEINF, DI_QUIETINSTALL, SP_DEVINSTALL_PARAMS_W, SPDIT_COMPATDRIVER,
+        SetupDiBuildDriverInfoList, SetupDiGetDeviceInstallParamsW, SetupDiSetDeviceInstallParamsW,
+        SetupGetInfDriverStoreLocationW,
+    };
+    if !recuperacion::nombre_inf(inf) {
         return Err("Nombre INF inválido.".into());
     }
     let origen = sistema::texto_w(inf);
@@ -776,48 +769,50 @@ fn reinstalar_uno(d: &Dispositivo, oem: &[Controlador]) -> Resultado<bool> {
             null_mut(),
         )
     })?;
-    let set = unsafe { SetupDiCreateDeviceInfoList(null(), null_mut()) };
-    if set == -1 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    struct Set(isize);
-    impl Drop for Set {
-        fn drop(&mut self) {
-            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-        }
-    }
-    let _set = Set(set);
-    let id = sistema::texto_w(&actual.instancia);
-    let mut datos = SP_DEVINFO_DATA {
-        cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-        ..Default::default()
-    };
-    ok(unsafe { SetupDiOpenDeviceInfoW(set, id.as_ptr(), null_mut(), 0, &mut datos) })?;
+    let mut setup = DispositivoSetup::abrir(&d.instancia)?;
     let mut opciones = SP_DEVINSTALL_PARAMS_W {
         cbSize: std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
         ..Default::default()
     };
-    ok(unsafe { SetupDiGetDeviceInstallParamsW(set, &datos, &mut opciones) })?;
+    ok(unsafe { SetupDiGetDeviceInstallParamsW(setup.set, &setup.datos, &mut opciones) })?;
     opciones.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
     opciones.DriverPath = ruta;
-    ok(unsafe { SetupDiSetDeviceInstallParamsW(set, &datos, &opciones) })?;
-    ok(unsafe { SetupDiBuildDriverInfoList(set, &mut datos, SPDIT_COMPATDRIVER) })?;
-    let mut controlador = SP_DRVINFO_DATA_V2_W {
-        cbSize: std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32,
-        ..Default::default()
+    ok(unsafe { SetupDiSetDeviceInstallParamsW(setup.set, &setup.datos, &opciones) })?;
+    ok(unsafe { SetupDiBuildDriverInfoList(setup.set, &mut setup.datos, SPDIT_COMPATDRIVER) })?;
+    let mut indice = 0;
+    loop {
+        let candidato = setup
+            .controlador(indice)?
+            .ok_or("Windows ya no ofrece el paquete seleccionado para este dispositivo.")?;
+        if setup
+            .opcion(&candidato)
+            .is_ok_and(|o| o.inf.eq_ignore_ascii_case(inf) && o.version == version)
+        {
+            return Ok((setup, candidato));
+        }
+        indice += 1;
+    }
+}
+
+fn instalar_version_almacen(d: &Dispositivo, inf: &str, version: &str) -> Resultado<bool> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DIIDFLAG_NOFINISHINSTALLUI, DiInstallDevice,
     };
-    ok(unsafe { SetupDiEnumDriverInfoW(set, &datos, SPDIT_COMPATDRIVER, 0, &mut controlador) })?;
+    let (setup, controlador) = localizar_version_almacen(d, inf, version)?;
     let mut reiniciar = 0;
-    ok(unsafe {
+    if unsafe {
         DiInstallDevice(
             null_mut(),
-            set,
-            &datos,
+            setup.set,
+            &setup.datos,
             &controlador,
             DIIDFLAG_NOFINISHINSTALLUI,
             &mut reiniciar,
         )
-    })?;
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
     Ok(reiniciar != 0)
 }
 

@@ -8,6 +8,7 @@ mod inventario;
 mod mantenimiento;
 mod ofertas;
 mod paquetes;
+mod recuperacion;
 mod sistema;
 mod windows_update;
 
@@ -76,6 +77,26 @@ fn ejecutar() -> Resultado<()> {
         [a, archivo] if a == "--vista-previa" => {
             app::abrir(InicioApp::Optimizar(Path::new(archivo).to_owned()), false)
         }
+        [a, id] if a == "--vista-recuperacion" => app::abrir(
+            InicioApp::Recuperacion {
+                instancia: id
+                    .to_str()
+                    .ok_or("Identificador de Windows inválido.")?
+                    .to_owned(),
+                captura: None,
+            },
+            true,
+        ),
+        [a, archivo, id] if a == "--prueba-vista-recuperacion" => app::abrir(
+            InicioApp::Recuperacion {
+                instancia: id
+                    .to_str()
+                    .ok_or("Identificador de Windows inválido.")?
+                    .to_owned(),
+                captura: Some(Path::new(archivo).to_owned()),
+            },
+            true,
+        ),
         [a, archivo] if a == "--prueba-inventario" => {
             let inventario = inventario::revisar(false)?;
             serde_json::to_writer_pretty(File::create_new(archivo)?, &inventario)?;
