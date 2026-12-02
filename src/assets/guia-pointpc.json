@@ -1,0 +1,61 @@
+[
+  {
+    "id": "inicio",
+    "titulo": "Primeros pasos",
+    "parrafos": [
+      "1. Pulsa Revisar controladores. PointPC identifica los dispositivos que tienen errores o necesitan un controlador.",
+      "2. Elige los dispositivos o deja la selección inicial y pulsa Buscar selección. Con Descargar tras buscar, PointPC continúa con los paquetes que puede verificar. Si algún proveedor pide aceptar sus términos, verás un resumen antes de continuar.",
+      "3. Pulsa Autorizar instalación cuando los paquetes estén listos. PointPC comprueba el resultado y avisa si Windows pide reiniciar.",
+      "Si cancelaste el permiso inicial de Windows, puedes revisar el equipo. Abre PointPC de nuevo y concede el permiso para instalar, revertir controladores o limpiar residuos.",
+      "Pulsa Salir para cerrar PointPC. Si hay una operación activa, la app se cierra cuando alcanza un punto seguro."
+    ]
+  },
+  {
+    "id": "optimizar",
+    "titulo": "Optimizar",
+    "parrafos": [
+      "Abre Optimizar para revisar en un recorrido los controladores, los residuos de hardware y los alias de red.",
+      "La vista previa muestra los controladores propuestos, la acción, ambas versiones y la fuente. Debajo, revisa los residuos y marca los dispositivos que ya retiraste. Las casillas indican qué limpieza se aplicará.",
+      "Puedes abrir la vista previa en modo revisión. Windows necesita permisos de administrador para detectar todos los paquetes OEM y aplicar cambios.",
+      "Confirma los cambios con el botón rojo. PointPC prepara y verifica los paquetes, instala los elegidos y después limpia la selección autorizada. Si Windows necesita reiniciar tras instalar, vuelve a optimizar después del reinicio."
+    ]
+  },
+  {
+    "id": "busqueda",
+    "titulo": "Buscar e instalar",
+    "parrafos": [
+      "Marca Incluir instalados si quieres comprobar actualizaciones para dispositivos que ya funcionan. Seleccionar todo marca las filas disponibles y Solo faltantes marca los dispositivos que carecen de controlador.",
+      "PointPC consulta Windows Update y, según el equipo, el soporte oficial de ASUS, Intel o el Catálogo de Microsoft. La columna Disponible muestra la versión que ofrece la fuente. Si no hay coincidencia, selecciona una fila y pulsa Copiar ID, o abre Soporte para consultar al fabricante.",
+      "La columna Avance muestra el progreso de cada paquete. El botón Descargas abre la carpeta que contiene los archivos, su origen y sus huellas SHA-256."
+    ]
+  },
+  {
+    "id": "recuperacion",
+    "titulo": "Si algo falla",
+    "parrafos": [
+      "Selecciona la fila con error y lee la sugerencia debajo de la tabla. PointPC permite reintentar la descarga o la instalación de los paquetes pendientes.",
+      "Si Windows pide reiniciar, reinicia y pulsa Volver a revisar para confirmar el estado.",
+      "Si un dispositivo dejó de funcionar tras una actualización, selecciona su fila y elige Volver al anterior. Windows puede restaurar el controlador cuando conserva una versión previa. Reinstalar selección vuelve a aplicar los controladores actuales del almacén de Windows."
+    ]
+  },
+  {
+    "id": "residuos",
+    "titulo": "Residuos de hardware",
+    "parrafos": [
+      "Después de cambiar una placa, tarjeta o adaptador, pulsa Buscar residuos. Un dispositivo ausente puede ser un periférico que todavía usas, como una impresora apagada.",
+      "Seleccionar todo marca los elementos que admiten limpieza. Revisa la lista y desmarca los dispositivos que quieras conservar. Quitar selección desmarca todos. Las filas protegidas aparecen solo para consulta.",
+      "Limpiar selección aplica únicamente los cambios marcados. PointPC vuelve a comprobar el uso de los paquetes y respalda los que retira. Reanalizar actualiza la lista y vuelve a dejar la selección vacía.",
+      "Tras una limpieza, PointPC vuelve a analizar el equipo. Usa Ver informe para consultar los cambios aplicados, los omitidos y los respaldos."
+    ]
+  },
+  {
+    "id": "portable",
+    "titulo": "Portable y seguridad",
+    "parrafos": [
+      "PointPC.exe contiene la app, los recursos y esta guía. Puedes copiar solo ese archivo y abrirlo sin instalar PointPC. La guía funciona sin conexión.",
+      "La versión portable usa componentes de Windows 10 y 11 x64. Necesita Internet para consultar fuentes en línea y obtener los controladores para tu equipo.",
+      "Descarga PointPC desde eliezermolina.org/recursos/point-pc. Windows muestra al editor de una publicación firmada en Propiedades → Firmas digitales. Verificar PointPC muestra el estado de la firma y la huella SHA-256 del ejecutable.",
+      "El SHA-256 del ZIP permite comprobar la descarga si lo comparas con el valor publicado en el sitio oficial."
+    ]
+  }
+]

@@ -1,0 +1,39 @@
+[package]
+name = "pointpc"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "PointPC"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu = { version = "25.0.2", default-features = false, features = ["dx12", "wgsl"] }
+egui_extras = { version = "0.32.3", features = ["svg", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+html-escape = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_UpdateAgent", "Win32_System_Variant", "Win32_Foundation"] }
+windows-core = "0.62.2"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Foundation",
+    "Win32_Networking_WinHttp", "Win32_System_Registry", "Win32_Security", "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Com", "Win32_System_SystemInformation", "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug",
+    "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 3
+strip = "symbols"

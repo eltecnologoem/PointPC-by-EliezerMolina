@@ -1,0 +1,1612 @@
+use crate::{
+    SUBTITULO, TITULO,
+    inventario::{self, Dispositivo, Inventario},
+    mantenimiento::{self, Limpieza, Plan, Tipo},
+    ofertas::{self, Propuesta},
+    paquetes::{self, Instalacion, Paquete, Preparado},
+    sistema::{self, Resultado},
+};
+use eframe::egui::{self, Button, Color32, Frame, RichText, Ui, Vec2};
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+
+const FONDO: Color32 = Color32::from_rgb(18, 18, 21);
+const TARJETA: Color32 = Color32::from_rgb(29, 29, 34);
+const ROJO: Color32 = Color32::from_rgb(194, 19, 54);
+const ACENTO: Color32 = Color32::from_rgb(255, 104, 125);
+const TENUE: Color32 = Color32::from_rgb(183, 180, 192);
+const TEXTO: Color32 = Color32::from_rgb(248, 245, 247);
+const ICONOS: &str = include_str!("../../src/assets/Iconos.svg");
+const LOGO: &[u8] = include_bytes!("../../src/assets/Logo-Eliezer-Molina.png");
+const GUIA: &str = include_str!("../../src/assets/guia-pointpc.json");
+
+pub fn abrir(prueba: Option<PathBuf>, solo_revision: bool) -> Resultado<()> {
+    let mut opciones = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1080.0, 720.0])
+            .with_min_inner_size([785.0, 580.0])
+            .with_title(TITULO),
+        ..Default::default()
+    };
+    opciones.wgpu_options.wgpu_setup =
+        eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: eframe::wgpu::InstanceDescriptor {
+                backends: eframe::wgpu::Backends::DX12,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    eframe::run_native(
+        TITULO,
+        opciones,
+        Box::new(move |cc| {
+            estilo(&cc.egui_ctx);
+            Ok(Box::new(PointPc::nuevo(prueba, solo_revision)))
+        }),
+    )
+    .map_err(|e| format!("PointPC no pudo abrir la ventana. {e}").into())
+}
+
+fn estilo(ctx: &egui::Context) {
+    egui_extras::install_image_loaders(ctx);
+    ctx.set_theme(egui::ThemePreference::Dark);
+    let mut visuales = egui::Visuals::dark();
+    visuales.panel_fill = FONDO;
+    visuales.window_fill = TARJETA;
+    visuales.extreme_bg_color = FONDO;
+    visuales.faint_bg_color = TARJETA;
+    visuales.selection.bg_fill = ROJO;
+    visuales.selection.stroke.color = TEXTO;
+    visuales.override_text_color = Some(TEXTO);
+    visuales.hyperlink_color = ACENTO;
+    visuales.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(62, 59, 66);
+    visuales.widgets.inactive.bg_fill = TARJETA;
+    visuales.widgets.inactive.weak_bg_fill = TARJETA;
+    visuales.widgets.inactive.bg_stroke.color = Color32::from_rgb(66, 62, 70);
+    visuales.widgets.hovered.weak_bg_fill = Color32::from_rgb(63, 31, 41);
+    visuales.widgets.active.weak_bg_fill = ROJO;
+    ctx.set_visuals(visuales);
+    ctx.style_mut(|estilo| {
+        estilo.spacing.item_spacing = Vec2::new(10.0, 8.0);
+        estilo.spacing.button_padding = Vec2::new(14.0, 8.0);
+        estilo.spacing.interact_size.y = 32.0;
+        estilo.animation_time = 0.16;
+    });
+}
+
+fn icono(nombre: &str, tamano: f32) -> egui::Image<'static> {
+    let grupo = ICONOS
+        .split_once(&format!("<g id=\"{nombre}\">"))
+        .and_then(|(_, resto)| resto.split_once("</g>"))
+        .map_or("", |(path, _)| path);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff3f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{grupo}</svg>"##
+    );
+    egui::Image::from_bytes(format!("bytes://pointpc-{nombre}.svg"), svg.into_bytes())
+        .fit_to_exact_size(Vec2::splat(tamano))
+}
+
+fn boton(ui: &mut Ui, activo: bool, ico: &str, texto: &str, ayuda: &str, principal: bool) -> bool {
+    let b = Button::image_and_text(icono(ico, 16.0), texto);
+    let b = if principal { b.fill(ROJO) } else { b };
+    ui.add_enabled(activo, b)
+        .on_hover_text(ayuda)
+        .on_disabled_hover_text(ayuda)
+        .clicked()
+}
+
+enum Vista {
+    Inicio,
+    Controladores,
+    Residuos,
+    Optimizar,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fase {
+    Revision,
+    Busqueda,
+    Descarga,
+    Instalacion,
+    Residuos,
+    Recuperacion,
+}
+impl Fase {
+    fn titulo(self) -> &'static str {
+        match self {
+            Self::Revision => "Revisando el equipo",
+            Self::Busqueda => "Buscando en fuentes oficiales",
+            Self::Descarga => "Descargando y verificando",
+            Self::Instalacion => "Instalando controladores",
+            Self::Residuos => "Revisando residuos de hardware",
+            Self::Recuperacion => "Recuperando el controlador",
+        }
+    }
+}
+
+enum Terminado {
+    Inventario(Inventario),
+    Busqueda(ofertas::Resultado, Option<Plan>),
+    Descarga(Vec<(String, Resultado<Preparado>)>),
+    Instalacion(Vec<(String, Resultado<Instalacion>)>, Option<Inventario>),
+    Plan(Plan),
+    Limpieza(Limpieza, Plan),
+    Recuperacion(bool, Inventario),
+    Reinstalacion(Vec<(String, String)>, bool, Inventario),
+}
+
+enum Evento {
+    Avance {
+        clave: String,
+        pct: u8,
+        texto: String,
+        global: u8,
+    },
+    Fin(Resultado<Terminado>),
+}
+
+struct Trabajo {
+    canal: Receiver<Evento>,
+    cancelar: Arc<AtomicBool>,
+    hilo: std::thread::JoinHandle<()>,
+}
+
+struct PruebaVentana {
+    archivo: PathBuf,
+    inicio: Instant,
+    captura_pedida: bool,
+}
+
+fn progreso(tx: &Sender<Evento>, clave: &str, pct: u8, texto: &str, i: usize, total: usize) {
+    let _ = tx.send(Evento::Avance {
+        clave: clave.into(),
+        pct,
+        texto: texto.into(),
+        global: ((100 * i + usize::from(pct)) / total.max(1)) as u8,
+    });
+}
+
+#[derive(Deserialize)]
+struct Guia {
+    titulo: String,
+    parrafos: Vec<String>,
+}
+
+#[derive(Clone)]
+enum Confirmar {
+    Descarga(Vec<Paquete>),
+    Instalar,
+    Optimizar,
+    Limpiar,
+    Recuperar(Dispositivo),
+    Reinstalar,
+}
+
+struct PointPc {
+    administrador: bool,
+    vista: Vista,
+    fase: Fase,
+    trabajo: Option<Trabajo>,
+    cerrar: bool,
+    prueba: Option<PruebaVentana>,
+    inventario: Option<Inventario>,
+    plan: Option<Plan>,
+    seleccion: HashSet<String>,
+    seleccion_residuos: HashSet<String>,
+    busqueda_para: HashSet<String>,
+    propuestas: HashMap<String, Propuesta>,
+    preparados: HashMap<String, Preparado>,
+    completados: HashSet<String>,
+    avances: HashMap<String, (u8, String)>,
+    estados: HashMap<String, String>,
+    global: Option<u8>,
+    incluir: bool,
+    automatico: bool,
+    aplicar_optimizacion: bool,
+    reinicio: bool,
+    mensaje: String,
+    detalle: Option<String>,
+    confirmacion: Option<Confirmar>,
+    guia: Option<Vec<Guia>>,
+    mostrar_guia: bool,
+    informe: Option<PathBuf>,
+    ver_origen: bool,
+}
+
+impl PointPc {
+    fn nuevo(prueba: Option<PathBuf>, solo_revision: bool) -> Self {
+        let administrador = !solo_revision && sistema::es_administrador();
+        Self {
+            administrador,
+            vista: Vista::Inicio,
+            fase: Fase::Revision,
+            trabajo: None,
+            cerrar: false,
+            prueba: prueba.map(|archivo| PruebaVentana {
+                archivo,
+                inicio: Instant::now(),
+                captura_pedida: false,
+            }),
+            inventario: None,
+            plan: None,
+            seleccion: HashSet::new(),
+            seleccion_residuos: HashSet::new(),
+            busqueda_para: HashSet::new(),
+            propuestas: HashMap::new(),
+            preparados: HashMap::new(),
+            completados: HashSet::new(),
+            avances: HashMap::new(),
+            estados: HashMap::new(),
+            global: None,
+            incluir: false,
+            automatico: true,
+            aplicar_optimizacion: false,
+            reinicio: false,
+            mensaje: if administrador {
+                String::new()
+            } else {
+                "Modo revisión · concede el permiso de Windows al abrir para aplicar cambios."
+                    .into()
+            },
+            detalle: None,
+            confirmacion: None,
+            guia: serde_json::from_str(GUIA).ok(),
+            mostrar_guia: false,
+            informe: None,
+            ver_origen: false,
+        }
+    }
+
+    fn iniciar(
+        &mut self,
+        fase: Fase,
+        ctx: &egui::Context,
+        operacion: impl FnOnce(&Sender<Evento>, &AtomicBool) -> Resultado<Terminado> + Send + 'static,
+    ) {
+        if self.trabajo.is_some() {
+            return;
+        }
+        self.fase = fase;
+        self.mensaje = fase.titulo().into();
+        self.global = None;
+        let (tx, canal) = mpsc::channel();
+        let cancelar = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&cancelar);
+        let ctx = ctx.clone();
+        let hilo = std::thread::spawn(move || {
+            let resultado = operacion(&tx, &signal);
+            let _ = tx.send(Evento::Fin(resultado));
+            ctx.request_repaint();
+        });
+        self.trabajo = Some(Trabajo {
+            canal,
+            cancelar,
+            hilo,
+        });
+    }
+
+    fn cancelar(&mut self) {
+        if let Some(t) = &self.trabajo {
+            t.cancelar.store(true, Ordering::Relaxed);
+            self.mensaje = "Esperando a que termine la operación en curso…".into();
+        }
+    }
+
+    fn revisar(&mut self, ctx: &egui::Context, optimizar: bool) {
+        self.vista = if optimizar {
+            Vista::Optimizar
+        } else {
+            Vista::Controladores
+        };
+        self.inventario = None;
+        self.plan = None;
+        self.reinicio = false;
+        self.propuestas.clear();
+        self.seleccion.clear();
+        self.seleccion_residuos.clear();
+        self.busqueda_para.clear();
+        self.preparados.clear();
+        self.completados.clear();
+        self.avances.clear();
+        self.estados.clear();
+        self.detalle = None;
+        self.aplicar_optimizacion = false;
+        self.incluir = optimizar;
+        self.iniciar(Fase::Revision, ctx, |_, _| {
+            Ok(Terminado::Inventario(inventario::revisar(false)?))
+        });
+    }
+
+    fn buscar(&mut self, ctx: &egui::Context) {
+        let Some(mut inv) = self.inventario.clone() else {
+            return;
+        };
+        let optimizar = matches!(self.vista, Vista::Optimizar);
+        if !optimizar && self.seleccion.is_empty() {
+            return;
+        }
+        let ids = self.seleccion.clone();
+        if optimizar {
+            inv.dispositivos.retain(ofertas::es_consultable);
+        } else {
+            inv.dispositivos.retain(|d| ids.contains(&d.instancia));
+        }
+        self.busqueda_para
+            .extend(inv.dispositivos.iter().map(|d| d.instancia.clone()));
+        self.iniciar(Fase::Busqueda, ctx, move |_, cancelar| {
+            let resultado = if inv.dispositivos.iter().any(ofertas::es_consultable) {
+                crate::revisar_en_linea(&inv, true, cancelar)
+            } else {
+                ofertas::Resultado {
+                    dispositivos_consultables: 0,
+                    propuestas: Vec::new(),
+                    aviso: None,
+                }
+            };
+            let plan = if optimizar && !cancelar.load(Ordering::Relaxed) {
+                Some(mantenimiento::revisar().unwrap_or_else(|e| Plan {
+                    avisos: vec![e.to_string()],
+                    ..Default::default()
+                }))
+            } else {
+                None
+            };
+            Ok(Terminado::Busqueda(resultado, plan))
+        });
+    }
+
+    fn buscar_residuos(&mut self, ctx: &egui::Context) {
+        self.vista = Vista::Residuos;
+        self.plan = None;
+        self.seleccion_residuos.clear();
+        self.iniciar(Fase::Residuos, ctx, |_, _| {
+            Ok(Terminado::Plan(mantenimiento::revisar()?))
+        });
+    }
+
+    fn paquetes_seleccionados(&self) -> Vec<Paquete> {
+        paquetes::agrupar(
+            self.propuestas
+                .values()
+                .filter(|p| {
+                    self.seleccion.contains(&p.instancia)
+                        && !self.preparados.contains_key(&p.oferta.clave)
+                })
+                .cloned(),
+        )
+    }
+
+    fn pedir_descarga(&mut self, ctx: &egui::Context) {
+        let seleccion = self.paquetes_seleccionados();
+        if seleccion.is_empty() || !self.administrador {
+            return;
+        }
+        if seleccion
+            .iter()
+            .any(|p| p.objetivos[0].oferta.licencia.is_some())
+        {
+            self.confirmacion = Some(Confirmar::Descarga(seleccion));
+        } else {
+            self.descargar(ctx, seleccion, false);
+        }
+    }
+
+    fn descargar(&mut self, ctx: &egui::Context, seleccion: Vec<Paquete>, aceptar: bool) {
+        if seleccion.is_empty() {
+            if self.aplicar_optimizacion {
+                self.instalar(ctx);
+            }
+            return;
+        }
+        self.iniciar(Fase::Descarga, ctx, move |tx, cancelar| {
+            let total = seleccion.len();
+            let mut resultados = Vec::new();
+            for (i, paquete) in seleccion.into_iter().enumerate() {
+                if cancelar.load(Ordering::Relaxed) {
+                    break;
+                }
+                let clave = paquete.clave().to_owned();
+                let r = paquetes::preparar(paquete, aceptar, cancelar, |pct, texto| {
+                    progreso(tx, &clave, pct, texto, i, total)
+                });
+                resultados.push((clave, r));
+            }
+            Ok(Terminado::Descarga(resultados))
+        });
+    }
+
+    fn tiene_preparados(&self) -> bool {
+        self.preparados.values().any(|p| {
+            !self.completados.contains(p.paquete.clave())
+                && p.paquete
+                    .objetivos
+                    .iter()
+                    .any(|o| self.seleccion.contains(&o.instancia))
+        })
+    }
+
+    fn instalar(&mut self, ctx: &egui::Context) {
+        let mut seleccion: Vec<_> = self
+            .preparados
+            .values()
+            .filter(|p| {
+                !self.completados.contains(p.paquete.clave())
+                    && p.paquete
+                        .objetivos
+                        .iter()
+                        .any(|o| self.seleccion.contains(&o.instancia))
+            })
+            .cloned()
+            .collect();
+        if seleccion.is_empty() {
+            if self.aplicar_optimizacion && !self.reinicio {
+                self.limpiar(ctx);
+            }
+            return;
+        }
+        seleccion.sort_by_key(|p| match p.paquete.clave() {
+            "asus-z690-d4-chipset-101377" => 0,
+            "intel-graficos-7092" => 2,
+            _ => 1,
+        });
+        self.iniciar(Fase::Instalacion, ctx, move |tx, cancelar| {
+            let mut resultados = Vec::new();
+            let total = seleccion.len();
+            for (i, preparado) in seleccion.into_iter().enumerate() {
+                if cancelar.load(Ordering::Relaxed) {
+                    break;
+                }
+                let clave = preparado.paquete.clave().to_owned();
+                let r = paquetes::instalar(&preparado, |pct, texto| {
+                    progreso(tx, &clave, pct, texto, i, total)
+                });
+                let reinicio = r.as_ref().is_ok_and(|r| r.reinicio);
+                resultados.push((clave, r));
+                if reinicio {
+                    break;
+                }
+            }
+            Ok(Terminado::Instalacion(
+                resultados,
+                inventario::revisar(false).ok(),
+            ))
+        });
+    }
+
+    fn limpiar(&mut self, ctx: &egui::Context) {
+        let seleccion: Vec<_> = self
+            .plan
+            .iter()
+            .flat_map(|p| &p.elementos)
+            .filter(|r| self.seleccion_residuos.contains(&r.id) && r.tipo != Tipo::Protegido)
+            .cloned()
+            .collect();
+        if seleccion.is_empty() {
+            self.aplicar_optimizacion = false;
+            return;
+        }
+        self.iniciar(Fase::Residuos, ctx, move |tx, cancelar| {
+            let r = mantenimiento::limpiar(&seleccion, cancelar, |pct, texto| {
+                progreso(tx, "", pct, texto, 0, 1)
+            })?;
+            Ok(Terminado::Limpieza(
+                r,
+                mantenimiento::revisar().unwrap_or_default(),
+            ))
+        });
+        self.mensaje = "Aplicando la limpieza autorizada".into();
+    }
+
+    fn resolver(&mut self, ctx: &egui::Context) {
+        let Some(trabajo) = &self.trabajo else { return };
+        let eventos: Vec<_> = trabajo.canal.try_iter().collect();
+        for e in eventos {
+            match e {
+                Evento::Avance {
+                    clave,
+                    pct,
+                    texto,
+                    global,
+                } => {
+                    self.global = Some(global);
+                    if clave.is_empty() {
+                        self.mensaje = texto;
+                    } else {
+                        self.avances.insert(clave, (pct, texto));
+                    }
+                }
+                Evento::Fin(resultado) => {
+                    let trabajo = self.trabajo.take().expect("evento de trabajo");
+                    let cancelado = trabajo.cancelar.load(Ordering::Relaxed);
+                    let _ = trabajo.hilo.join();
+                    self.global = None;
+                    self.terminado(resultado, ctx, cancelado);
+                    if self.cerrar {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    return;
+                }
+            }
+        }
+        if self.trabajo.as_ref().is_some_and(|t| t.hilo.is_finished()) {
+            // Un mensaje puede haber llegado entre el vaciado del canal y la comprobación.
+            if let Some(t) = &self.trabajo {
+                match t.canal.try_recv() {
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let t = self.trabajo.take().unwrap();
+                        let _ = t.hilo.join();
+                        self.mensaje =
+                            "La operación se interrumpió. Puedes volver a intentarla.".into();
+                        self.global = None;
+                        self.aplicar_optimizacion = false;
+                        if self.cerrar {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    Ok(Evento::Fin(r)) => {
+                        let t = self.trabajo.take().unwrap();
+                        let cancelado = t.cancelar.load(Ordering::Relaxed);
+                        let _ = t.hilo.join();
+                        self.global = None;
+                        self.terminado(r, ctx, cancelado);
+                        if self.cerrar {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    Ok(Evento::Avance { .. }) | Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+    }
+
+    fn terminado(&mut self, resultado: Resultado<Terminado>, ctx: &egui::Context, cancelado: bool) {
+        let r = match resultado {
+            Ok(r) => r,
+            Err(error) => {
+                self.mensaje = if cancelado {
+                    "Operación cancelada.".into()
+                } else {
+                    error.to_string()
+                };
+                self.aplicar_optimizacion = false;
+                return;
+            }
+        };
+        if cancelado {
+            self.aplicar_optimizacion = false;
+            if matches!(r, Terminado::Busqueda(_, _)) {
+                self.busqueda_para.clear();
+            }
+        }
+        match r {
+            Terminado::Inventario(inv) => {
+                let incidencias = inv
+                    .dispositivos
+                    .iter()
+                    .filter(|d| d.codigo_problema.is_some_and(|c| c > 0))
+                    .count();
+                self.seleccion = inv
+                    .dispositivos
+                    .iter()
+                    .filter(|d| {
+                        ofertas::es_consultable(d) && d.codigo_problema.is_some_and(|c| c > 0)
+                    })
+                    .map(|d| d.instancia.clone())
+                    .collect();
+                self.mensaje = format!(
+                    "{incidencias} dispositivos con incidencias. Puedes elegir cuáles revisar."
+                );
+                self.inventario = Some(inv);
+                if !cancelado && matches!(self.vista, Vista::Optimizar) {
+                    self.buscar(ctx);
+                }
+            }
+            Terminado::Busqueda(r, plan) => {
+                for p in r.propuestas {
+                    self.propuestas.insert(p.instancia.clone(), p);
+                }
+                if let Some(plan) = plan {
+                    self.seleccion = self.propuestas.keys().cloned().collect();
+                    self.seleccion_residuos = plan
+                        .elementos
+                        .iter()
+                        .filter(|r| r.automatico())
+                        .map(|r| r.id.clone())
+                        .collect();
+                    self.plan = Some(plan);
+                }
+                self.mensaje = format!(
+                    "{} dispositivos con propuesta. {}",
+                    self.propuestas.len(),
+                    r.aviso.unwrap_or_default()
+                );
+                if !cancelado && self.automatico && matches!(self.vista, Vista::Controladores) {
+                    self.pedir_descarga(ctx);
+                }
+            }
+            Terminado::Descarga(resultados) => {
+                let mut fallidos = 0;
+                for (k, r) in resultados {
+                    match r {
+                        Ok(p) => {
+                            self.preparados.insert(k, p);
+                        }
+                        Err(e) => {
+                            fallidos += 1;
+                            self.avances
+                                .insert(k, (0, format!("Error de descarga · {e}")));
+                        }
+                    }
+                }
+                self.mensaje = format!(
+                    "{} paquetes verificados · {fallidos} descargas pendientes.",
+                    self.preparados.len()
+                );
+                if self.aplicar_optimizacion && !cancelado && !self.preparados.is_empty() {
+                    self.instalar(ctx);
+                } else if self.aplicar_optimizacion && fallidos == 0 && !cancelado {
+                    self.limpiar(ctx);
+                } else {
+                    self.aplicar_optimizacion = false;
+                }
+            }
+            Terminado::Instalacion(resultados, inv) => {
+                let mut fallidos = 0;
+                for (k, r) in resultados {
+                    match r {
+                        Ok(r) => {
+                            self.reinicio |= r.reinicio;
+                            let verificado = r
+                                .dispositivos
+                                .iter()
+                                .all(|(_, v)| v.starts_with("Instalado"));
+                            if verificado || r.reinicio {
+                                self.completados.insert(k);
+                                for (id, _) in &r.dispositivos {
+                                    self.seleccion.remove(id);
+                                }
+                            } else {
+                                fallidos += 1;
+                            }
+                            self.estados.extend(r.dispositivos);
+                        }
+                        Err(error) => {
+                            fallidos += 1;
+                            self.avances
+                                .insert(k, (0, format!("Error de instalación · {error}")));
+                        }
+                    }
+                }
+                self.inventario = inv.or(self.inventario.take());
+                self.mensaje = if self.reinicio {
+                    "Reinicio pendiente. Reinicia Windows y vuelve a revisar.".into()
+                } else {
+                    format!("Instalación comprobada. {fallidos} paquetes quedaron pendientes.")
+                };
+                if self.aplicar_optimizacion && !self.reinicio && !cancelado {
+                    self.limpiar(ctx);
+                }
+                self.aplicar_optimizacion = false;
+            }
+            Terminado::Plan(plan) => {
+                self.mensaje = format!(
+                    "{} elementos revisables · {} paquetes OEM examinados.",
+                    plan.elementos.len(),
+                    plan.paquetes_revisados
+                );
+                self.plan = Some(plan);
+            }
+            Terminado::Limpieza(r, plan) => {
+                self.mensaje = format!(
+                    "{} cambios aplicados · {} omitidos. {}",
+                    r.aplicados,
+                    r.omitidos,
+                    if r.reinicio {
+                        "Reinicio pendiente."
+                    } else {
+                        "El informe incluye el resultado y los respaldos."
+                    }
+                );
+                self.informe = Some(r.informe);
+                self.plan = Some(plan);
+                self.seleccion_residuos.clear();
+                self.aplicar_optimizacion = false;
+            }
+            Terminado::Recuperacion(reinicio, inv) => {
+                self.inventario = Some(inv);
+                self.propuestas.clear();
+                self.preparados.clear();
+                self.busqueda_para.clear();
+                self.completados.clear();
+                self.estados.clear();
+                self.reinicio |= reinicio;
+                self.mensaje = if reinicio {
+                    "Windows restauró el controlador anterior. Reinicia para completar.".into()
+                } else {
+                    "Windows restauró el controlador anterior. Ya puedes revisar el resultado."
+                        .into()
+                };
+            }
+            Terminado::Reinstalacion(estados, reinicio, inv) => {
+                self.estados.extend(estados);
+                self.inventario = Some(inv);
+                self.reinicio |= reinicio;
+                self.mensaje = if reinicio {
+                    "Reinstalación procesada. Reinicia y verifica el resultado.".into()
+                } else {
+                    "Reinstalación procesada. Consulta el resultado en cada fila.".into()
+                };
+            }
+        }
+        if cancelado {
+            self.mensaje = format!("Operación detenida. {}", self.mensaje);
+        }
+    }
+
+    fn salir(&mut self, ctx: &egui::Context) {
+        self.cerrar = true;
+        if self.trabajo.is_some() {
+            self.cancelar();
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn abrir_descargas(&mut self) {
+        if let Err(e) = sistema::descargas().and_then(sistema::abrir_ruta) {
+            self.mensaje = e.to_string();
+        }
+    }
+}
+
+impl eframe::App for PointPc {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+            self.mostrar_guia = true;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.trabajo.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.salir(ctx);
+        }
+        self.resolver(ctx);
+        if self.trabajo.is_some() || self.prueba.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
+        if let Some(prueba) = &mut self.prueba {
+            if !prueba.captura_pedida && prueba.inicio.elapsed() > Duration::from_secs(2) {
+                prueba.captura_pedida = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            }
+            let imagen = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
+                    _ => None,
+                })
+            });
+            if let Some(imagen) = imagen {
+                let [ancho, alto] = imagen.size;
+                let rgba: Vec<_> = imagen.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let captura = prueba.archivo.with_extension("png");
+                let resultado = image::save_buffer(
+                    &captura,
+                    &rgba,
+                    ancho as u32,
+                    alto as u32,
+                    image::ColorType::Rgba8,
+                );
+                if let Ok(file) = File::create_new(&prueba.archivo) {
+                    let _ = serde_json::to_writer_pretty(
+                        file,
+                        &serde_json::json!({
+                            "ventana": TITULO, "version": env!("CARGO_PKG_VERSION"), "captura": resultado.is_ok(), "ancho": ancho, "alto": alto
+                        }),
+                    );
+                }
+                self.prueba = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        egui::TopBottomPanel::top("marca")
+            .frame(Frame::new().fill(FONDO).inner_margin(24.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(TITULO).size(31.0).strong());
+                        ui.label(RichText::new(SUBTITULO).size(15.0).color(TENUE));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(150.0, 64.0),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                let logo =
+                                    egui::Image::from_bytes("bytes://logo-pointpc.png", LOGO)
+                                        .fit_to_exact_size(Vec2::new(132.0, 40.0))
+                                        .sense(egui::Sense::click());
+                                if ui
+                                    .add(logo)
+                                    .on_hover_text("Sitio oficial de PointPC")
+                                    .clicked()
+                                {
+                                    let _ = sistema::abrir_ruta(sistema::SITIO);
+                                }
+                                if ui
+                                    .link(RichText::new("eliezermolina.org ↗").color(ACENTO))
+                                    .on_hover_text("Abre la página oficial de PointPC.")
+                                    .clicked()
+                                {
+                                    let _ = sistema::abrir_ruta(sistema::SITIO);
+                                }
+                            },
+                        );
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("estado")
+            .frame(Frame::new().fill(TARJETA).inner_margin(17.0))
+            .show(ctx, |ui| {
+                if self.trabajo.is_some() {
+                    if let Some(pct) = self.global {
+                        ui.add(
+                            egui::ProgressBar::new(f32::from(pct) / 100.0)
+                                .fill(ROJO)
+                                .show_percentage(),
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().color(ACENTO));
+                            ui.label(self.fase.titulo());
+                        });
+                    }
+                }
+                if !self.mensaje.is_empty() {
+                    ui.label(&self.mensaje);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !matches!(self.vista, Vista::Inicio)
+                        && boton(
+                            ui,
+                            self.trabajo.is_none(),
+                            "home",
+                            "Inicio",
+                            "Vuelve a las acciones principales.",
+                            false,
+                        )
+                    {
+                        self.vista = Vista::Inicio;
+                    }
+                    if boton(
+                        ui,
+                        true,
+                        "help",
+                        "Manual",
+                        "Consulta el manual integrado. También puedes pulsar F1.",
+                        false,
+                    ) {
+                        self.mostrar_guia = true;
+                    }
+                    if boton(
+                        ui,
+                        true,
+                        "folder",
+                        "Descargas",
+                        "Abre los controladores, informes y huellas SHA-256.",
+                        false,
+                    ) {
+                        self.abrir_descargas();
+                    }
+                    if boton(
+                        ui,
+                        true,
+                        "link",
+                        "Verificar PointPC",
+                        "Consulta la firma del EXE, su SHA-256 y el sitio oficial.",
+                        false,
+                    ) {
+                        self.ver_origen = true;
+                    }
+                    if self.trabajo.is_some()
+                        && boton(
+                            ui,
+                            !self.cerrar,
+                            "stop",
+                            "Detener",
+                            "Detiene la operación en cuanto Windows termina la acción actual.",
+                            false,
+                        )
+                    {
+                        self.cancelar();
+                    }
+                    if boton(
+                        ui,
+                        !self.cerrar,
+                        "exit",
+                        "Salir",
+                        "Cierra PointPC de forma ordenada.",
+                        false,
+                    ) {
+                        self.salir(ctx);
+                    }
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(FONDO).inner_margin(22.0))
+            .show(ctx, |ui| match self.vista {
+                Vista::Inicio => self.inicio(ui, ctx),
+                Vista::Controladores => self.controladores(ui, ctx, false),
+                Vista::Optimizar => self.controladores(ui, ctx, true),
+                Vista::Residuos => self.residuos(ui, ctx),
+            });
+        self.dialogos(ctx);
+    }
+}
+
+impl PointPc {
+    fn inicio(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.heading("¿Qué quieres hacer?");
+        ui.add_space(10.0);
+        ui.columns(2, |cols| {
+            if tarjeta(&mut cols[0], "optimize", "Optimizar", "Revisa actualizaciones, incidencias y residuos. Confirma el plan antes de aplicar los cambios.", true) {
+                self.revisar(ctx, true);
+            }
+            if tarjeta(&mut cols[1], "scan", "Revisar controladores", "Encuentra los dispositivos con problemas y busca los controladores para tu equipo.", false) {
+                self.revisar(ctx, false);
+            }
+        });
+        ui.add_space(12.0);
+        ui.columns(2, |cols| {
+            if tarjeta(&mut cols[0], "clean", "Buscar residuos", "Revisa dispositivos desconectados, paquetes antiguos y nombres de red con números al final.", false) {
+                self.buscar_residuos(ctx);
+            }
+            if tarjeta(&mut cols[1], "help", "Manual de uso", "Aprende a instalar, recuperar un controlador y comprobar que PointPC es genuino.", false) {
+                self.mostrar_guia = true;
+            }
+        });
+    }
+
+    fn controladores(&mut self, ui: &mut Ui, ctx: &egui::Context, optimizar: bool) {
+        let libre = self.trabajo.is_none() && self.confirmacion.is_none();
+        ui.heading(if optimizar {
+            "Optimizar el equipo"
+        } else {
+            "Revisar controladores"
+        });
+        if let Some(inv) = &self.inventario {
+            let sistema = inv.compilacion_windows.map(|v| {
+                format!(
+                    "Windows {} · compilación {v}",
+                    if v >= 22000 { 11 } else { 10 }
+                )
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}  ·  {}",
+                    inv.placa
+                        .as_deref()
+                        .or(inv.modelo.as_deref())
+                        .unwrap_or("Equipo Windows"),
+                    sistema.as_deref().unwrap_or("Windows")
+                ))
+                .color(TENUE),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (fase, s) in [
+                (Fase::Revision, "Revisar"),
+                (Fase::Busqueda, "Buscar"),
+                (Fase::Descarga, "Descargar"),
+                (Fase::Instalacion, "Instalar"),
+            ] {
+                let color = if self.fase == fase { ACENTO } else { TENUE };
+                ui.label(RichText::new(s).color(color).strong());
+            }
+        });
+        if !optimizar {
+            let dispositivos = self.visibles(false);
+            let elegibles: Vec<_> = dispositivos
+                .iter()
+                .filter(|d| ofertas::es_consultable(d))
+                .cloned()
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                let mut todos = !elegibles.is_empty() && elegibles.iter().all(|d| self.seleccion.contains(&d.instancia));
+                if ui.add_enabled(libre && !elegibles.is_empty(), egui::Checkbox::new(&mut todos, "Seleccionar todo"))
+                    .on_hover_text("Marca o desmarca todos los dispositivos que se pueden buscar.").changed() {
+                    self.seleccion = if todos { elegibles.iter().map(|d| d.instancia.clone()).collect() } else { HashSet::new() };
+                }
+                if boton(ui, libre && !dispositivos.is_empty(), "select", "Solo faltantes", "Selecciona únicamente los dispositivos sin controlador.", false) {
+                    self.seleccion = elegibles.iter().filter(|d| d.codigo_problema == Some(28) || d.version_instalada.is_none())
+                        .map(|d| d.instancia.clone()).collect();
+                }
+                if ui.add_enabled(libre && self.inventario.is_some(), egui::Checkbox::new(&mut self.incluir, "Incluir instalados"))
+                    .on_hover_text("Muestra también dispositivos que funcionan para actualizarlos, reinstalarlos o recuperar su controlador.").changed()
+                    && !self.incluir {
+                    self.seleccion.retain(|id| dispositivos.iter().any(|d| &d.instancia == id && d.codigo_problema != Some(0)));
+                }
+                ui.add_enabled(libre, egui::Checkbox::new(&mut self.automatico, "Descargar tras buscar"))
+                    .on_hover_text("Prepara las coincidencias automáticamente después de buscar.");
+            });
+        } else if self.plan.is_some() {
+            ui.label("Revisa los controladores y la limpieza propuesta. Puedes cambiar la selección antes de aplicar.");
+        }
+        let limite = if optimizar {
+            205.0
+        } else {
+            (ui.available_height() - 150.0).max(135.0)
+        };
+        self.tabla_controladores(ui, optimizar, libre, limite);
+        if optimizar && self.plan.is_some() {
+            ui.separator();
+            ui.label(RichText::new("Residuos y nombres de red").strong());
+            self.tabla_residuos(ui, libre, (ui.available_height() - 80.0).max(82.0));
+        } else if !optimizar {
+            self.herramientas(ui, ctx, libre);
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if boton(ui, libre, "refresh", "Volver a revisar", "Actualiza el inventario y vuelve a iniciar la revisión.", false) { self.revisar(ctx, optimizar); }
+            if optimizar {
+                let cambios = self.seleccion.iter().any(|id| self.propuestas.contains_key(id)) || !self.seleccion_residuos.is_empty();
+                if boton(ui, libre && self.administrador && self.plan.is_some() && cambios && !self.reinicio,
+                    "optimize", "Aplicar selección", "Confirma el plan que acabas de revisar y continúa automáticamente.", true) {
+                    self.confirmacion = Some(Confirmar::Optimizar);
+                }
+            } else {
+                let consulta = self.seleccion.iter().any(|id| !self.busqueda_para.contains(id));
+                let descargas = !self.paquetes_seleccionados().is_empty();
+                if boton(ui, libre && !self.seleccion.is_empty(), "search", "Buscar selección",
+                    "Consulta los dispositivos seleccionados en Windows Update y fuentes oficiales.", consulta) { self.buscar(ctx); }
+                if boton(ui, libre && self.administrador && descargas, "download",
+                    if self.fase == Fase::Descarga { "Reintentar descarga" } else { "Descargar selección" },
+                    "Guarda los paquetes verificados y sus huellas en Descargas.", !consulta && descargas) {
+                    self.pedir_descarga(ctx);
+                }
+                if boton(ui, libre && self.administrador && self.tiene_preparados() && !self.reinicio, "install",
+                    if self.fase == Fase::Instalacion { "Reintentar instalación" } else { "Autorizar instalación" },
+                    "Autoriza los paquetes preparados. Windows decide en qué dispositivos compatibles los aplica.", !consulta && !descargas) {
+                    self.confirmacion = Some(Confirmar::Instalar);
+                }
+            }
+        });
+    }
+
+    fn visibles(&self, optimizar: bool) -> Vec<Dispositivo> {
+        let mut ds: Vec<_> = self
+            .inventario
+            .iter()
+            .flat_map(|i| &i.dispositivos)
+            .filter(|d| {
+                if optimizar {
+                    self.propuestas.contains_key(&d.instancia)
+                        || d.codigo_problema.is_some_and(|c| c > 0)
+                } else {
+                    self.incluir
+                        || d.codigo_problema.is_some_and(|c| c > 0)
+                        || self.estados.contains_key(&d.instancia)
+                }
+            })
+            .cloned()
+            .collect();
+        ds.sort_by_key(|d| {
+            (
+                d.codigo_problema == Some(0),
+                d.nombre.to_lowercase(),
+                d.instancia.clone(),
+            )
+        });
+        ds
+    }
+
+    fn tabla_controladores(&mut self, ui: &mut Ui, optimizar: bool, libre: bool, altura: f32) {
+        use egui_extras::{Column, TableBuilder};
+        let dispositivos = self.visibles(optimizar);
+        if dispositivos.is_empty() {
+            ui.label(if self.inventario.is_none() { "El inventario aparecerá aquí." }
+                else if optimizar { "Los cambios propuestos aparecerán aquí." }
+                else { "Windows no informa incidencias. Marca «Incluir instalados» para buscar actualizaciones." });
+            return;
+        }
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .max_scroll_height(altura)
+            .column(Column::exact(30.0))
+            .column(Column::remainder().at_least(145.0))
+            .column(Column::initial(153.0))
+            .column(Column::initial(90.0))
+            .column(Column::initial(114.0))
+            .column(Column::initial(120.0))
+            .column(Column::initial(105.0))
+            .header(25.0, |mut h| {
+                for titulo in [
+                    "✓",
+                    "Dispositivo",
+                    "Estado",
+                    "Instalada",
+                    "Disponible",
+                    "Fuente",
+                    "Avance",
+                ] {
+                    h.col(|ui| {
+                        ui.strong(titulo);
+                    });
+                }
+            })
+            .body(|b| {
+                b.rows(31.0, dispositivos.len(), |mut fila| {
+                    let d = &dispositivos[fila.index()];
+                    let id = &d.instancia;
+                    let propuesta = self.propuestas.get(id);
+                    let elegible = if optimizar {
+                        propuesta.is_some()
+                    } else {
+                        ofertas::es_consultable(d)
+                    };
+                    fila.col(|ui| {
+                        let mut seleccionado = self.seleccion.contains(id);
+                        if ui
+                            .add_enabled(
+                                libre && elegible,
+                                egui::Checkbox::without_text(&mut seleccionado),
+                            )
+                            .on_hover_text("Incluye este dispositivo en la siguiente acción.")
+                            .changed()
+                        {
+                            if seleccionado {
+                                self.seleccion.insert(id.clone());
+                            } else {
+                                self.seleccion.remove(id);
+                            }
+                        }
+                    });
+                    fila.col(|ui| {
+                        if ui
+                            .selectable_label(self.detalle.as_ref() == Some(id), &d.nombre)
+                            .on_hover_text(id)
+                            .clicked()
+                        {
+                            self.detalle = Some(id.clone());
+                        }
+                    });
+                    fila.col(|ui| {
+                        let estado = self.estados.get(id).cloned().unwrap_or_else(|| {
+                            match d.codigo_problema {
+                                Some(0) if propuesta.is_some() => "Actualización disponible".into(),
+                                Some(0) => "Funciona".into(),
+                                Some(28) if optimizar && propuesta.is_some() => {
+                                    "Instalar controlador".into()
+                                }
+                                Some(28) => "Falta controlador".into(),
+                                Some(14) => "Reinicio pendiente".into(),
+                                Some(c) if optimizar && propuesta.is_some() => {
+                                    format!("Corregir incidencia {c}")
+                                }
+                                Some(c) => format!("Incidencia {c}"),
+                                None => "Estado por confirmar".into(),
+                            }
+                        });
+                        ui.add(egui::Label::new(&estado).truncate())
+                            .on_hover_text(&estado);
+                    });
+                    fila.col(|ui| {
+                        ui.label(d.version_instalada.as_deref().unwrap_or("—"));
+                    });
+                    fila.col(|ui| {
+                        let texto = propuesta
+                            .map(|p| p.oferta.version.as_deref().unwrap_or("Compatible"))
+                            .unwrap_or(if self.busqueda_para.contains(id) && libre {
+                                "Sin coincidencia"
+                            } else {
+                                "—"
+                            });
+                        ui.label(texto);
+                    });
+                    fila.col(|ui| {
+                        if let Some(p) = propuesta {
+                            if ui
+                                .link(p.oferta.fuente)
+                                .on_hover_text("Abre la ficha oficial del controlador.")
+                                .clicked()
+                            {
+                                let _ = sistema::abrir_ruta(&p.oferta.ficha);
+                            }
+                        }
+                    });
+                    fila.col(|ui| {
+                        if let Some((pct, estado)) =
+                            propuesta.and_then(|p| self.avances.get(&p.oferta.clave))
+                        {
+                            let mensaje = if estado.starts_with("Error") {
+                                "Error".into()
+                            } else {
+                                format!("{pct}%")
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(f32::from(*pct) / 100.0)
+                                    .fill(ROJO)
+                                    .text(mensaje),
+                            )
+                            .on_hover_text(estado);
+                        }
+                    });
+                })
+            });
+    }
+
+    fn herramientas(&mut self, ui: &mut Ui, ctx: &egui::Context, libre: bool) {
+        let dispositivo = self
+            .inventario
+            .iter()
+            .flat_map(|i| &i.dispositivos)
+            .find(|d| self.detalle.as_ref() == Some(&d.instancia))
+            .cloned()
+            .or_else(|| {
+                self.visibles(false)
+                    .into_iter()
+                    .find(|d| d.codigo_problema.is_some_and(|c| c > 0))
+            });
+        if let Some(d) = &dispositivo {
+            if let Some(texto) = mantenimiento::sugerencia(d.codigo_problema) {
+                ui.label(RichText::new(texto).color(TENUE));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(d) = &dispositivo {
+                if boton(ui, !d.ids_hardware.is_empty(), "select", "Copiar ID", "Copia los identificadores oficiales del dispositivo seleccionado.", false) {
+                    ctx.copy_text(d.ids_hardware.join("\n")); self.mensaje = "ID de hardware copiado.".into();
+                }
+                if boton(ui, libre && self.administrador && mantenimiento::recuperable(d) && !self.reinicio, "refresh", "Volver al anterior",
+                    "Pide a Windows recuperar el controlador anterior del dispositivo seleccionado.", false) {
+                    self.confirmacion = Some(Confirmar::Recuperar(d.clone()));
+                }
+            }
+            let reinstalables = self.inventario.iter().flat_map(|i| &i.dispositivos).any(|d| self.seleccion.contains(&d.instancia)
+                && d.inf.is_some() && mantenimiento::recuperable(d));
+            if boton(ui, libre && self.administrador && reinstalables && !self.reinicio, "install", "Reinstalar selección",
+                "Vuelve a aplicar los controladores seleccionados que Windows conserva en su almacén.", false) {
+                self.confirmacion = Some(Confirmar::Reinstalar);
+            }
+            if self.inventario.is_some() {
+                ui.menu_button("Soporte", |ui| {
+                    if boton(ui, true, "link", "Fabricante del equipo", "Abre el sitio oficial de soporte del fabricante.", false) {
+                        let url = soporte(self.inventario.as_ref().unwrap()); let _ = sistema::abrir_ruta(url); ui.close();
+                    }
+                    if boton(ui, true, "link", "Administrador de dispositivos", "Abre la herramienta de Windows para consultar incidencias.", false) {
+                        if let Ok(ruta) = sistema::archivo_sistema("devmgmt.msc") { let _ = sistema::abrir_ruta(ruta); }
+                        ui.close();
+                    }
+                }).response.on_hover_text("Abre las fuentes oficiales y las herramientas de diagnóstico de Windows.");
+            }
+        });
+    }
+
+    fn residuos(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.heading("Residuos de hardware");
+        ui.label(
+            "Marca los dispositivos que ya retiraste y los nombres de red que quieras corregir.",
+        );
+        let libre = self.trabajo.is_none() && self.confirmacion.is_none();
+        self.tabla_residuos(ui, libre, (ui.available_height() - 70.0).max(100.0));
+        ui.horizontal_wrapped(|ui| {
+            if boton(
+                ui,
+                libre,
+                "refresh",
+                "Reanalizar",
+                "Actualiza el inventario y vuelve a comprobar las referencias.",
+                false,
+            ) {
+                self.buscar_residuos(ctx);
+            }
+            if boton(
+                ui,
+                self.informe.is_some(),
+                "folder",
+                "Ver informe",
+                "Abre el resultado de la limpieza y la carpeta de respaldos.",
+                false,
+            ) {
+                if let Some(ruta) = &self.informe {
+                    let _ = sistema::abrir_ruta(ruta);
+                }
+            }
+            if boton(
+                ui,
+                libre && self.administrador && !self.seleccion_residuos.is_empty(),
+                "clean",
+                "Limpiar selección",
+                "Confirma los cambios marcados y respalda los paquetes que se retiren.",
+                true,
+            ) {
+                self.confirmacion = Some(Confirmar::Limpiar);
+            }
+        });
+    }
+
+    fn tabla_residuos(&mut self, ui: &mut Ui, libre: bool, altura: f32) {
+        let Some(plan) = &self.plan else {
+            ui.label("Los resultados del análisis aparecerán aquí.");
+            return;
+        };
+        for aviso in &plan.avisos {
+            ui.label(RichText::new(aviso).color(TENUE));
+        }
+        if plan.elementos.is_empty() {
+            ui.label("No hay elementos que cumplan las condiciones de limpieza.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            if boton(
+                ui,
+                libre,
+                "select",
+                "Seleccionar todo",
+                "Marca todos los elementos que admiten limpieza.",
+                false,
+            ) {
+                self.seleccion_residuos = plan
+                    .elementos
+                    .iter()
+                    .filter(|r| r.tipo != Tipo::Protegido)
+                    .map(|r| r.id.clone())
+                    .collect();
+            }
+            if boton(
+                ui,
+                libre,
+                "close",
+                "Quitar selección",
+                "Desmarca todos los elementos.",
+                false,
+            ) {
+                self.seleccion_residuos.clear();
+            }
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("residuos")
+            .max_height(altura)
+            .show(ui, |ui| {
+                for r in &plan.elementos {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut marcado = self.seleccion_residuos.contains(&r.id);
+                        if ui
+                            .add_enabled(
+                                libre && r.tipo != Tipo::Protegido,
+                                egui::Checkbox::new(&mut marcado, &r.nombre),
+                            )
+                            .on_hover_text(&r.detalle)
+                            .changed()
+                        {
+                            if marcado {
+                                self.seleccion_residuos.insert(r.id.clone());
+                            } else {
+                                self.seleccion_residuos.remove(&r.id);
+                            }
+                        }
+                        ui.label(RichText::new(&r.detalle).color(TENUE));
+                    });
+                }
+            });
+    }
+
+    fn dialogos(&mut self, ctx: &egui::Context) {
+        if self.mostrar_guia {
+            egui::Window::new("Manual de PointPC")
+                .open(&mut self.mostrar_guia)
+                .default_width(630.0)
+                .max_height(590.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        if let Some(guia) = &self.guia {
+                            for seccion in guia {
+                                ui.collapsing(&seccion.titulo, |ui| {
+                                    for p in &seccion.parrafos {
+                                        ui.label(p);
+                                    }
+                                });
+                            }
+                        }
+                        ui.hyperlink_to("Sitio oficial y descargas", sistema::SITIO);
+                    })
+                });
+        }
+        if self.ver_origen {
+            egui::Window::new("Verificar PointPC")
+                .open(&mut self.ver_origen)
+                .default_width(545.0)
+                .show(ctx, |ui| {
+                    ui.label(format!("{TITULO} · v1.0"));
+                    if let Ok(exe) = std::env::current_exe() {
+                        ui.label(match sistema::firma(&exe) {
+                            Ok(firma) => format!("Firma comprobada por Windows · {firma}"),
+                            Err(_) => {
+                                "Este archivo no tiene una firma de editor reconocida por Windows."
+                                    .into()
+                            }
+                        });
+                        if let Ok(sha) = paquetes::sha256(&exe) {
+                            ui.label("Compara el SHA-256 con el publicado en el sitio oficial.");
+                            ui.monospace(&sha);
+                            if boton(
+                                ui,
+                                true,
+                                "select",
+                                "Copiar SHA-256",
+                                "Copia la huella digital de este ejecutable.",
+                                false,
+                            ) {
+                                ctx.copy_text(sha);
+                            }
+                        }
+                    }
+                    ui.hyperlink_to("eliezermolina.org/recursos/point-pc", sistema::SITIO);
+                });
+        }
+        let Some(accion) = self.confirmacion.clone() else {
+            return;
+        };
+        let preparar = match &accion {
+            Confirmar::Descarga(ps) => ps.clone(),
+            Confirmar::Optimizar => self.paquetes_seleccionados(),
+            _ => Vec::new(),
+        };
+        let titulo = match &accion {
+            Confirmar::Descarga(_) => "Términos de los proveedores",
+            Confirmar::Instalar => "Autorizar instalación",
+            Confirmar::Optimizar => "Aplicar el plan de optimización",
+            Confirmar::Limpiar => "Limpiar residuos seleccionados",
+            Confirmar::Recuperar(_) => "Volver al controlador anterior",
+            Confirmar::Reinstalar => "Reinstalar controladores seleccionados",
+        };
+        let mut aprobar = false;
+        let mut cancelar = false;
+        let respuesta = egui::Modal::new(egui::Id::new("confirmar")).show(ctx, |ui| {
+            ui.set_width(515.0);
+            ui.heading(titulo);
+            match &accion {
+                Confirmar::Instalar => ui.label("Windows aplicará los paquetes preparados a los dispositivos compatibles. PointPC comprobará el estado al terminar.").id,
+                Confirmar::Optimizar => ui.label(format!("{} controladores seleccionados y {} cambios de limpieza. PointPC aplicará el plan revisado.",
+                    self.seleccion.iter().filter(|id| self.propuestas.contains_key(*id)).count(), self.seleccion_residuos.len())).id,
+                Confirmar::Limpiar => ui.label(format!("PointPC volverá a comprobar los {} elementos seleccionados y guardará respaldo de los paquetes retirados.", self.seleccion_residuos.len())).id,
+                Confirmar::Recuperar(d) => ui.label(format!("Windows buscará una versión anterior para {}.", d.nombre)).id,
+                Confirmar::Reinstalar => ui.label("Windows volverá a aplicar los paquetes de los dispositivos seleccionados que conserva en su almacén.").id,
+                Confirmar::Descarga(_) => ui.label("Revisa los términos. El botón de confirmación acepta los términos de estos paquetes y comienza la descarga.").id,
+            };
+            let licencias: Vec<_> = preparar.iter().filter(|p| p.objetivos[0].oferta.licencia.is_some()).collect();
+            if !licencias.is_empty() {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for p in &licencias {
+                        ui.collapsing(p.titulo(), |ui| {
+                            let oferta = &p.objetivos[0].oferta;
+                            ui.hyperlink_to("Ver ficha oficial", &oferta.ficha);
+                            ui.label(oferta.licencia.as_deref().unwrap_or_default());
+                        });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                cancelar = boton(ui, true, "close", "Cancelar", "Vuelve al resumen sin aplicar cambios.", false);
+                let texto = if !licencias.is_empty() { "Aceptar términos y continuar" } else { "Confirmar" };
+                aprobar = boton(ui, true, "select", texto, "Autoriza únicamente la selección mostrada.", true);
+            });
+        });
+        if cancelar || respuesta.should_close() {
+            self.confirmacion = None;
+        }
+        if !aprobar {
+            return;
+        }
+        self.confirmacion = None;
+        match accion {
+            Confirmar::Descarga(_) => self.descargar(ctx, preparar, true),
+            Confirmar::Instalar => self.instalar(ctx),
+            Confirmar::Optimizar => {
+                self.aplicar_optimizacion = true;
+                self.descargar(ctx, preparar, true);
+            }
+            Confirmar::Limpiar => self.limpiar(ctx),
+            Confirmar::Recuperar(d) => self.iniciar(Fase::Recuperacion, ctx, move |_, _| {
+                let reinicio = mantenimiento::recuperar(&d)?;
+                Ok(Terminado::Recuperacion(
+                    reinicio,
+                    inventario::revisar(false)?,
+                ))
+            }),
+            Confirmar::Reinstalar => {
+                let ds: Vec<_> = self
+                    .inventario
+                    .iter()
+                    .flat_map(|i| &i.dispositivos)
+                    .filter(|d| {
+                        self.seleccion.contains(&d.instancia) && mantenimiento::recuperable(d)
+                    })
+                    .cloned()
+                    .collect();
+                self.iniciar(Fase::Instalacion, ctx, move |tx, cancelar| {
+                    let (estados, reinicio) =
+                        mantenimiento::reinstalar(&ds, cancelar, |pct, texto| {
+                            progreso(tx, "", pct, texto, 0, 1)
+                        })?;
+                    Ok(Terminado::Reinstalacion(
+                        estados,
+                        reinicio,
+                        inventario::revisar(false)?,
+                    ))
+                });
+            }
+        }
+    }
+}
+
+fn tarjeta(ui: &mut Ui, ico: &str, titulo: &str, descripcion: &str, principal: bool) -> bool {
+    let ancho = ui.available_width();
+    let marco = Frame::new()
+        .fill(if principal {
+            Color32::from_rgb(52, 22, 31)
+        } else {
+            TARJETA
+        })
+        .corner_radius(12)
+        .inner_margin(19)
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            if principal {
+                ROJO
+            } else {
+                Color32::from_gray(63)
+            },
+        ));
+    let respuesta = marco
+        .show(ui, |ui| {
+            ui.set_min_size(Vec2::new((ancho - 41.0).max(100.0), 125.0));
+            ui.add(icono(ico, 33.0));
+            ui.label(RichText::new(titulo).size(21.0).strong());
+            ui.label(RichText::new(descripcion).size(14.0).color(TENUE));
+        })
+        .response;
+    ui.interact(respuesta.rect, ui.id().with(titulo), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(descripcion)
+        .clicked()
+}
+
+fn soporte(inv: &Inventario) -> &'static str {
+    let marca = inv
+        .fabricante
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if marca.contains("blackview")
+        && inv
+            .modelo
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("mp200")
+    {
+        "https://support.blackview.hk/product/mp200i5-11400h"
+    } else if marca.contains("blackview") {
+        "https://support.blackview.hk/"
+    } else if marca.contains("dell") {
+        "https://www.dell.com/support/home/"
+    } else if marca.contains("lenovo") {
+        "https://pcsupport.lenovo.com/"
+    } else if marca.contains("asus") {
+        "https://www.asus.com/support/download-center/"
+    } else if marca.contains("acer") {
+        "https://www.acer.com/support/drivers-and-manuals"
+    } else if marca == "hp" || marca.contains("hewlett") {
+        "https://support.hp.com/drivers"
+    } else {
+        "https://www.catalog.update.microsoft.com/"
+    }
+}
