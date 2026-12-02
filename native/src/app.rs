@@ -7,6 +7,7 @@ use crate::{
     ofertas::{self, Propuesta},
     paquetes::{self, Instalacion, Paquete, Preparado},
     recuperacion::{self, Respaldo},
+    reportes::{Fase, Motivo, Registro, Reporte},
     sistema::{self, Resultado},
 };
 use eframe::egui::{self, Button, Color32, Frame, RichText, Ui, Vec2};
@@ -71,6 +72,7 @@ pub fn abrir(inicio: InicioApp, solo_revision: bool) -> Resultado<()> {
             let mut app = PointPc::nuevo(solo_revision);
             match inicio {
                 InicioApp::Normal => {
+                    app.reportes = Registro::abrir(sistema::ruta_reportes().ok());
                     app.comprobar_equipo(&cc.egui_ctx);
                     app.actualizacion.consultar(&cc.egui_ctx);
                 }
@@ -176,28 +178,6 @@ enum Vista {
     Optimizar,
     Diagnostico,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fase {
-    Revision,
-    Busqueda,
-    Descarga,
-    Instalacion,
-    Residuos,
-    Recuperacion,
-}
-impl Fase {
-    fn titulo(self) -> &'static str {
-        match self {
-            Self::Revision => "Revisando el equipo",
-            Self::Busqueda => "Buscando en fuentes oficiales",
-            Self::Descarga => "Descargando y verificando",
-            Self::Instalacion => "Instalando controladores",
-            Self::Residuos => "Revisando residuos de hardware",
-            Self::Recuperacion => "Recuperando el controlador",
-        }
-    }
-}
-
 enum Terminado {
     Inventario(Inventario),
     Busqueda(ofertas::Resultado, Option<Plan>),
@@ -291,6 +271,8 @@ struct PointPc {
     ver_origen: bool,
     actualizacion: EstadoActualizacion,
     ver_actualizaciones: bool,
+    reportes: Registro,
+    reporte_abierto: Option<Reporte>,
 }
 
 impl PointPc {
@@ -343,6 +325,8 @@ impl PointPc {
             ver_origen: false,
             actualizacion: EstadoActualizacion::default(),
             ver_actualizaciones: false,
+            reportes: Registro::default(),
+            reporte_abierto: None,
         }
     }
 
@@ -356,6 +340,7 @@ impl PointPc {
             return;
         }
         self.fase = fase;
+        self.reportes.comenzar(fase);
         self.mensaje = fase.titulo().into();
         self.global = None;
         let (tx, canal) = mpsc::channel();
@@ -388,7 +373,7 @@ impl PointPc {
     }
 
     fn preparar_recuperacion(&mut self, d: Dispositivo, ctx: &egui::Context) {
-        self.iniciar(Fase::Recuperacion, ctx, move |_, _| {
+        self.iniciar(Fase::ConsultaRecuperacion, ctx, move |_, _| {
             Ok(Terminado::VistaRecuperacion(recuperacion::consultar(&d)?))
         });
         self.mensaje = "Comprobando las versiones compatibles que Windows conserva…".into();
@@ -606,7 +591,7 @@ impl PointPc {
             self.aplicar_optimizacion = false;
             return;
         }
-        self.iniciar(Fase::Residuos, ctx, move |tx, cancelar| {
+        self.iniciar(Fase::Limpieza, ctx, move |tx, cancelar| {
             let r = mantenimiento::limpiar(&seleccion, cancelar, |pct, texto| {
                 progreso(tx, "", pct, texto, 0, 1)
             })?;
@@ -640,6 +625,7 @@ impl PointPc {
                     let trabajo = self.trabajo.take().expect("evento de trabajo");
                     let cancelado = trabajo.cancelar.load(Ordering::Relaxed);
                     let _ = trabajo.hilo.join();
+                    self.reportes.terminar();
                     self.global = None;
                     self.terminado(resultado, ctx, cancelado);
                     if self.cerrar {
@@ -656,6 +642,9 @@ impl PointPc {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let t = self.trabajo.take().unwrap();
                         let _ = t.hilo.join();
+                        self.reportes
+                            .guardar(Reporte::nuevo(self.fase, Motivo::Interrupcion));
+                        self.reportes.terminar();
                         self.mensaje =
                             "La operación se interrumpió. Puedes volver a intentarla.".into();
                         self.global = None;
@@ -668,6 +657,7 @@ impl PointPc {
                         let t = self.trabajo.take().unwrap();
                         let cancelado = t.cancelar.load(Ordering::Relaxed);
                         let _ = t.hilo.join();
+                        self.reportes.terminar();
                         self.global = None;
                         self.terminado(r, ctx, cancelado);
                         if self.cerrar {
@@ -680,10 +670,69 @@ impl PointPc {
         }
     }
 
+    fn reporte_de_paquete(
+        &self,
+        clave: &str,
+        error: &(dyn std::error::Error + 'static),
+    ) -> Reporte {
+        let reporte = Reporte::nuevo(self.fase, Motivo::Fallo).error(error);
+        let propuesta = self
+            .preparados
+            .get(clave)
+            .and_then(|p| p.paquete.objetivos.first())
+            .or_else(|| {
+                self.propuestas
+                    .values()
+                    .filter(|p| p.oferta.clave == clave)
+                    .min_by_key(|p| &p.instancia)
+            });
+        if let Some(p) = propuesta
+            && let Some(d) = self
+                .inventario
+                .iter()
+                .flat_map(|i| &i.dispositivos)
+                .find(|d| d.instancia == p.instancia)
+        {
+            return reporte.dispositivo(d, p.oferta.version.as_deref());
+        }
+        reporte
+    }
+
+    fn reporte_de_intento(&self, intento: &Intento, inventario: Option<&Inventario>) -> Reporte {
+        let reporte = Reporte::nuevo(self.fase, Motivo::Incidencia);
+        if let Some(d) = inventario
+            .or(self.inventario.as_ref())
+            .iter()
+            .flat_map(|i| &i.dispositivos)
+            .find(|d| d.instancia == intento.instancia)
+        {
+            return reporte.dispositivo(d, None).intento(intento);
+        }
+        reporte.intento(intento)
+    }
+
+    fn reportar_dispositivo(&mut self, d: &Dispositivo) {
+        let propuesta = self
+            .propuestas
+            .get(&d.instancia)
+            .and_then(|p| p.oferta.version.as_deref());
+        let mut reporte = Reporte::nuevo(Fase::Diagnostico, Motivo::Manual);
+        if let Some(intento) = self.historial.ultimo(d) {
+            reporte = reporte.intento(intento);
+        }
+        let reporte = reporte.dispositivo(d, propuesta);
+        self.reportes.guardar(reporte.clone());
+        self.reporte_abierto = Some(reporte);
+    }
+
     fn terminado(&mut self, resultado: Resultado<Terminado>, ctx: &egui::Context, cancelado: bool) {
         let r = match resultado {
             Ok(r) => r,
             Err(error) => {
+                if !cancelado {
+                    self.reportes
+                        .guardar(Reporte::nuevo(self.fase, Motivo::Fallo).error(error.as_ref()));
+                }
                 self.mensaje = if cancelado {
                     "Operación cancelada.".into()
                 } else {
@@ -739,6 +788,10 @@ impl PointPc {
                 }
             }
             Terminado::Busqueda(r, plan) => {
+                if !cancelado && r.aviso.is_some() && r.propuestas.is_empty() {
+                    self.reportes
+                        .guardar(Reporte::nuevo(self.fase, Motivo::Incidencia));
+                }
                 let mut aviso_informe = None;
                 if let (Some(plan), Some(archivo)) = (&plan, self.informe_vista_previa.take()) {
                     let recuperables: Vec<_> = self.inventario.iter().flat_map(|i| &i.dispositivos)
@@ -782,6 +835,7 @@ impl PointPc {
             }
             Terminado::Descarga(resultados) => {
                 let mut fallidos = 0;
+                let mut reporte = None;
                 for (k, r) in resultados {
                     match r {
                         Ok(p) => {
@@ -789,10 +843,17 @@ impl PointPc {
                         }
                         Err(e) => {
                             fallidos += 1;
+                            if !cancelado {
+                                reporte
+                                    .get_or_insert_with(|| self.reporte_de_paquete(&k, e.as_ref()));
+                            }
                             self.avances
                                 .insert(k, (0, format!("Error de descarga · {e}")));
                         }
                     }
+                }
+                if let Some(reporte) = reporte {
+                    self.reportes.guardar(reporte);
                 }
                 self.mensaje = format!(
                     "{} paquetes verificados · {fallidos} descargas pendientes.",
@@ -808,6 +869,7 @@ impl PointPc {
             }
             Terminado::Instalacion(resultados, inv) => {
                 let mut fallidos = 0;
+                let mut reporte = None;
                 let mut revisar_diagnostico = HashSet::new();
                 let mut avisos = Vec::new();
                 for (k, r) in resultados {
@@ -835,6 +897,11 @@ impl PointPc {
                                     self.seleccion.remove(&i.instancia);
                                 } else {
                                     pendientes = true;
+                                    if !cancelado {
+                                        reporte.get_or_insert_with(|| {
+                                            self.reporte_de_intento(&i, inv.as_ref())
+                                        });
+                                    }
                                 }
                             }
                             if !pendientes || r.reinicio {
@@ -848,10 +915,18 @@ impl PointPc {
                         }
                         Err(error) => {
                             fallidos += 1;
+                            if !cancelado {
+                                reporte.get_or_insert_with(|| {
+                                    self.reporte_de_paquete(&k, error.as_ref())
+                                });
+                            }
                             self.avances
                                 .insert(k, (0, format!("Error de instalación · {error}")));
                         }
                     }
+                }
+                if let Some(reporte) = reporte {
+                    self.reportes.guardar(reporte);
                 }
                 self.inventario = inv.or(self.inventario.take());
                 self.mensaje = if self.reinicio {
@@ -894,6 +969,10 @@ impl PointPc {
                 self.plan = Some(plan);
             }
             Terminado::Limpieza(r, plan) => {
+                if !cancelado && r.omitidos > 0 {
+                    self.reportes
+                        .guardar(Reporte::nuevo(self.fase, Motivo::Incidencia));
+                }
                 self.mensaje = format!(
                     "{} cambios aplicados · {} omitidos. {}",
                     r.aplicados,
@@ -916,6 +995,10 @@ impl PointPc {
                 }
             }
             Terminado::Recuperacion(intento, inv, aviso) => {
+                if !cancelado && !intento.reinicio && !intento.resuelto() {
+                    let reporte = self.reporte_de_intento(&intento, Some(&inv));
+                    self.reportes.guardar(reporte);
+                }
                 self.inventario = Some(inv);
                 self.propuestas.clear();
                 self.preparados.clear();
@@ -1120,6 +1203,27 @@ impl eframe::App for PointPc {
                     ) {
                         self.ver_origen = true;
                     }
+                    if boton(
+                        ui,
+                        self.confirmacion.is_none() && !self.cerrar,
+                        "report",
+                        "Reportar problema",
+                        if self.reportes.ultimo().is_some() {
+                            "Abre la vista previa del último reporte guardado."
+                        } else {
+                            "Prepara un resumen para reportar un problema en GitHub."
+                        },
+                        self.reportes
+                            .ultimo()
+                            .is_some_and(|r| r.motivo != Motivo::Manual),
+                    ) {
+                        let reporte = self.reportes.ultimo().cloned().unwrap_or_else(|| {
+                            let nuevo = Reporte::nuevo(Fase::General, Motivo::Manual);
+                            self.reportes.guardar(nuevo.clone());
+                            nuevo
+                        });
+                        self.reporte_abierto = Some(reporte);
+                    }
                     let nueva = match &self.actualizacion {
                         EstadoActualizacion::Disponible(p) => {
                             Some(format!("{} disponible", p.etiqueta))
@@ -1250,6 +1354,16 @@ impl PointPc {
             if let Some(d) = &d {
                 if boton(
                     ui,
+                    libre,
+                    "report",
+                    "Reportar diagnóstico",
+                    "Prepara un reporte con el código de Windows y las versiones del controlador.",
+                    false,
+                ) {
+                    self.reportar_dispositivo(d);
+                }
+                if boton(
+                    ui,
                     true,
                     "select",
                     "Copiar diagnóstico",
@@ -1354,7 +1468,9 @@ impl PointPc {
                 (Fase::Descarga, "Descargar"),
                 (Fase::Instalacion, "Instalar"),
             ] {
-                let color = if self.fase == fase { ACENTO } else { TENUE };
+                let activa = self.fase == fase
+                    || (fase == Fase::Instalacion && self.fase == Fase::Reinstalacion);
+                let color = if activa { ACENTO } else { TENUE };
                 ui.label(RichText::new(s).color(color).strong());
             }
         });
@@ -1419,7 +1535,7 @@ impl PointPc {
                     self.pedir_descarga(ctx);
                 }
                 if boton(ui, libre && self.administrador && self.tiene_preparados() && !self.reinicio, "install",
-                    if self.fase == Fase::Instalacion { "Reintentar instalación" } else { "Autorizar instalación" },
+                    if matches!(self.fase, Fase::Instalacion | Fase::Reinstalacion) { "Reintentar instalación" } else { "Autorizar instalación" },
                     "Autoriza los paquetes preparados. Windows decide en qué dispositivos compatibles los aplica.", !consulta && !descargas) {
                     self.confirmacion = Some(Confirmar::Instalar);
                 }
@@ -1615,6 +1731,11 @@ impl PointPc {
         }
         ui.horizontal_wrapped(|ui| {
             if let Some(d) = &dispositivo {
+                if d.codigo_problema.is_some_and(|c| c > 0)
+                    && boton(ui, libre, "report", "Reportar diagnóstico",
+                        "Prepara un reporte del dispositivo seleccionado para revisar antes de abrir GitHub.", false) {
+                    self.reportar_dispositivo(d);
+                }
                 if boton(ui, !d.ids_hardware.is_empty(), "select", "Copiar ID", "Copia los identificadores oficiales del dispositivo seleccionado.", false) {
                     ctx.copy_text(d.ids_hardware.join("\n")); self.mensaje = "ID de hardware copiado.".into();
                 }
@@ -1870,6 +1991,43 @@ impl PointPc {
     }
 
     fn dialogos(&mut self, ctx: &egui::Context) {
+        if let Some(reporte) = &self.reporte_abierto {
+            let mut abierto = true;
+            egui::Window::new("Vista previa del reporte")
+                .open(&mut abierto)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(530.0)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label("Revisa los datos que se incluirán. En GitHub podrás editar el reporte y describir qué pasó. Si lo publicas, cualquiera podrá leerlo.");
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical().max_height(270.0).show(ui, |ui| {
+                        egui::Grid::new("datos_reporte").spacing([16.0, 7.0]).striped(true).show(ui, |ui| {
+                            for (etiqueta, valor) in reporte.datos() {
+                                ui.label(RichText::new(etiqueta).color(TENUE));
+                                ui.label(valor);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if boton(ui, true, "link", "Abrir en GitHub", "Abre el formulario con este reporte. En GitHub podrás enviarlo con tu cuenta.", true)
+                            && sistema::abrir_ruta(reporte.enlace().as_str()).is_err()
+                        {
+                            self.mensaje = "Windows no pudo abrir GitHub. Puedes copiar el reporte.".into();
+                        }
+                        if boton(ui, true, "select", "Copiar reporte", "Copia el título y el resumen para compartirlos por otro medio.", false) {
+                            ctx.copy_text(format!("{}\n\n{}", reporte.titulo(), reporte.texto()));
+                            self.mensaje = "Reporte copiado.".into();
+                        }
+                    });
+                });
+            if !abierto {
+                self.reporte_abierto = None;
+            }
+        }
         if self.ver_actualizaciones {
             self.mostrar_actualizaciones(ctx);
         }
@@ -2053,7 +2211,7 @@ impl PointPc {
                     .cloned()
                     .collect();
                 let ruta_historial = self.ruta_historial.clone();
-                self.iniciar(Fase::Instalacion, ctx, move |tx, cancelar| {
+                self.iniciar(Fase::Reinstalacion, ctx, move |tx, cancelar| {
                     let (estados, reinicio) =
                         mantenimiento::reinstalar(&ds, cancelar, |pct, texto| {
                             progreso(tx, "", pct, texto, 0, 1)

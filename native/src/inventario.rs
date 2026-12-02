@@ -231,6 +231,15 @@ fn registro(ruta: &str, valor: &str) -> Option<String> {
     (!valor.is_empty()).then_some(valor)
 }
 
+pub fn compilacion_windows() -> Option<u32> {
+    registro(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )?
+    .parse()
+    .ok()
+}
+
 pub fn revisar(incluir_ausentes: bool) -> io::Result<Inventario> {
     let activos = Conjunto::abrir(true)?;
     let mut presentes = Vec::new();
@@ -258,11 +267,7 @@ pub fn revisar(incluir_ausentes: bool) -> io::Result<Inventario> {
         fabricante: registro(bios, "SystemManufacturer"),
         modelo: registro(bios, "SystemProductName"),
         placa: registro(bios, "BaseBoardProduct"),
-        compilacion_windows: registro(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "CurrentBuildNumber",
-        )
-        .and_then(|valor| valor.parse().ok()),
+        compilacion_windows: compilacion_windows(),
         arquitectura: std::env::consts::ARCH,
         dispositivos: presentes,
     })

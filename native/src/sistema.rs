@@ -133,6 +133,12 @@ pub fn ruta_historial() -> Resultado<PathBuf> {
         .join("Historial"))
 }
 
+pub fn ruta_reportes() -> Resultado<PathBuf> {
+    Ok(directorio_conocido(&FOLDERID_LocalAppData)?
+        .join("PointPC")
+        .join("Reportes"))
+}
+
 pub fn id_temporal() -> Resultado<String> {
     let mut bytes = [0u8; 16];
     let codigo = unsafe {

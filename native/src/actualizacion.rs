@@ -9,7 +9,7 @@ use std::{
 };
 
 const RUTA: &str = "/repos/eltecnologoem/PointPC-by-EliezerMolina/releases/latest";
-const REPOSITORIO: &str = "https://github.com/eltecnologoem/PointPC-by-EliezerMolina";
+pub const REPOSITORIO: &str = "https://github.com/eltecnologoem/PointPC-by-EliezerMolina";
 const ZIP: &str = "PointPC-portable.zip";
 const SHA256: &str = "PointPC-SHA256.txt";
 

@@ -10,6 +10,7 @@ mod mantenimiento;
 mod ofertas;
 mod paquetes;
 mod recuperacion;
+mod reportes;
 mod sistema;
 mod windows_update;
 
@@ -147,6 +148,7 @@ fn main() -> ExitCode {
                 .nth(1)
                 .is_none_or(|a| a == "--elevado" || a == "--solo-revision")
             {
+                reportes::guardar_fallo_de_inicio(e.as_ref());
                 sistema::mostrar_error(&e.to_string());
             } else {
                 eprintln!("PointPC: {e}");

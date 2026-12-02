@@ -25,6 +25,8 @@ El **Manual** integrado se abre con **F1**. **Salir** espera a que la operación
 
 Al abrirse, PointPC consulta en segundo plano la última versión estable publicada en GitHub. También puedes usar **Actualizaciones** para consultarla. Si hay una versión nueva, pulsa **Descargar ZIP**, extrae el archivo y abre el nuevo `PointPC.exe` cuando hayas cerrado la versión anterior.
 
+Si una operación falla, **Reportar problema** muestra el último resumen guardado, incluso después de cerrar PointPC. Desde un dispositivo con incidencias, **Reportar diagnóstico** incluye el código de Windows y las versiones del controlador disponibles. Revisa los datos y elige **Abrir en GitHub** para editar y publicar el Issue con tu cuenta, o **Copiar reporte** para compartirlo por otro medio. El resumen excluye nombres de usuario, rutas, números de serie y registros completos.
+
 ## Requisitos y origen
 
 - Windows 10 22H2 o Windows 11 de 64 bits. La búsqueda y la descarga usan Internet.

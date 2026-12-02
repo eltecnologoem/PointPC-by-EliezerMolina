@@ -11,6 +11,7 @@ Primera versión pública de **PointPC by EliezerMolina**.
 - Incluye sugerencias según el código de Windows, reintentos, reinstalación del controlador actual y recuperación de la versión anterior que Windows conserve.
 - **Manual** abre la guía sin conexión. **Verificar PointPC** muestra el SHA-256 y el estado de la firma.
 - **Actualizaciones** consulta la última versión estable al abrir PointPC. Si hay una más reciente, ofrece el ZIP oficial, sus huellas y las notas.
+- **Reportar problema** conserva el último fallo o interrupción. Revisa el resumen, cópialo o abre un Issue en GitHub para editarlo antes de enviarlo.
 
 Extrae `PointPC.exe` y ábrelo en Windows 10 22H2 o Windows 11 x64. Acepta el permiso inicial de Windows si vas a aplicar cambios. El instalador de gráficos de Intel puede abrir su propia ventana.
 
