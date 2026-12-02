@@ -12,4 +12,5 @@ incompleto-*/
 Mantenimiento-*/
 Descargas/
 ControladoresListos-*.json
-/release/
+/release/*
+!/release/latest.json

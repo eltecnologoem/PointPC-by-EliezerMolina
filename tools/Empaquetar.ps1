@@ -1,18 +1,22 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$Exe,
-    [Parameter(Mandatory)] [string]$Destino
+    [string]$Destino
 )
 
 $ErrorActionPreference = 'Stop'
 $raiz = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $origen = Get-Item -LiteralPath $Exe
-if ($origen.VersionInfo.ProductVersion -ne '1.0') { throw 'El ejecutable no corresponde a PointPC v1.0.' }
+$version = $origen.VersionInfo.ProductVersion
+if ($origen.VersionInfo.OriginalFilename -ne 'PointPC.exe' -or $version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?$') {
+    throw 'El ejecutable debe ser una compilación estable de PointPC.'
+}
+if (-not $Destino) { $Destino = Join-Path $raiz "release\v$version" }
 if (-not (Test-Path -LiteralPath $Destino)) { New-Item -ItemType Directory -Path $Destino | Out-Null }
 $destinoReal = (Resolve-Path -LiteralPath $Destino).Path
 $portable = Join-Path $destinoReal 'PointPC.exe'
-$zip = Join-Path $destinoReal 'PointPC-v1.0-portable.zip'
-$huellas = Join-Path $destinoReal 'PointPC-v1.0-SHA256.txt'
+$zip = Join-Path $destinoReal 'PointPC-portable.zip'
+$huellas = Join-Path $destinoReal 'PointPC-SHA256.txt'
 foreach ($archivo in $zip,$huellas) {
     if (Test-Path -LiteralPath $archivo) { throw "Usa una carpeta de salida nueva o archiva la versión existente. Ya existe $archivo." }
 }
