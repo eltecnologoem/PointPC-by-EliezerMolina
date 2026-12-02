@@ -1,4 +1,5 @@
 use crate::{
+    historial::{self, Intento},
     http::{self, CatalogoHttp},
     inventario,
     ofertas::{self, Propuesta},
@@ -69,7 +70,23 @@ pub struct Preparado {
 #[derive(Default)]
 pub struct Instalacion {
     pub reinicio: bool,
-    pub dispositivos: Vec<(String, String)>,
+    pub dispositivos: Vec<Intento>,
+    pub aviso: Option<String>,
+}
+
+impl Instalacion {
+    pub fn guardar_historial(&mut self, ruta: Option<&Path>) {
+        if self.dispositivos.is_empty() {
+            return;
+        }
+        let guardado = ruta
+            .ok_or_else(|| "La carpeta del historial no está disponible".into())
+            .and_then(|ruta| historial::guardar(ruta, &self.dispositivos));
+        if let Err(e) = guardado {
+            let aviso = self.aviso.get_or_insert_with(String::new);
+            aviso.push_str(&format!(" No se guardó el historial. {e}"));
+        }
+    }
 }
 
 pub fn sha256(ruta: &Path) -> Resultado<String> {
@@ -445,22 +462,29 @@ pub fn preparar(
     })
 }
 
-pub fn instalar(preparado: &Preparado, mut avance: impl FnMut(u8, &str)) -> Resultado<Instalacion> {
+pub fn instalar(
+    preparado: &Preparado,
+    ruta_historial: Option<&Path>,
+    mut avance: impl FnMut(u8, &str),
+) -> Resultado<Instalacion> {
     let base = preparado._ubicacion.ruta();
     let antes = inventario::revisar(false)?;
     let objetivos: Vec<_> = preparado
         .paquete
         .objetivos
         .iter()
-        .filter(|p| {
-            antes.dispositivos.iter().any(|d| {
-                d.instancia == p.instancia
-                    && !ofertas::contenido_critico(d.clase.as_deref().unwrap_or(""), "")
-            })
+        .filter_map(|p| {
+            let d = antes
+                .dispositivos
+                .iter()
+                .find(|d| d.instancia == p.instancia)?;
+            (!ofertas::contenido_critico(d.clase.as_deref().unwrap_or(""), "")
+                && !ofertas::reintento_codigo_diez(d, p.oferta.version.as_deref()))
+            .then_some((p, d))
         })
         .collect();
     if objetivos.is_empty() {
-        return Err("Los dispositivos cambiaron. Vuelve a revisar el equipo.".into());
+        return Err("Vuelve a revisar el equipo. PointPC excluye la versión activa cuando persiste el código 10.".into());
     }
     for (i, (path, hash)) in preparado.archivos.iter().enumerate() {
         if sha256(&base.join(path))? != *hash {
@@ -477,73 +501,69 @@ pub fn instalar(preparado: &Preparado, mut avance: impl FnMut(u8, &str)) -> Resu
             .carpeta
             .join(format!("Instalacion-{}.txt", &sistema::id_temporal()?[..8])),
     )?;
-    for (i, ruta) in preparado.instalables.iter().enumerate() {
-        let pct = (20 + 79 * i / preparado.instalables.len()) as u8;
-        let ruta = base.join(ruta);
-        let codigo = if extensiones(&ruta, "exe") {
-            if sistema::firma(&ruta)? != "Intel Corporation" {
-                return Err("Firma Intel inválida.".into());
-            }
-            avance(pct, "Esperando al instalador de Intel");
-            sistema::ejecutar_instalador(&ruta)?
-        } else {
-            avance(pct, "Instalando con Windows");
-            let salida = sistema::comando_sistema(
-                "pnputil.exe",
-                &[
-                    OsStr::new("/add-driver"),
-                    ruta.as_os_str(),
-                    OsStr::new("/install"),
-                ],
-            )?;
-            writeln!(log, "{}", sistema::salida_comando(&salida))?;
-            salida.status.code().unwrap_or(-1)
-        };
-        writeln!(log, "Resultado: {codigo}")?;
-        if !matches!(codigo, 0 | 1641 | 3010) {
-            return Err(format!(
-                "Windows devolvió el código {codigo}. Consulta el informe de instalación."
-            )
-            .into());
-        }
-        resultado.reinicio |= codigo != 0;
-    }
-    let despues = inventario::revisar(false)?;
-    for p in objetivos {
-        let actual = despues
-            .dispositivos
-            .iter()
-            .find(|d| d.instancia == p.instancia);
-        let estado = match actual {
-            Some(d)
-                if d.codigo_problema == Some(0)
-                    && (p.oferta.version.as_deref().is_none()
-                        || d.version_instalada == p.oferta.version
-                        || d.version_instalada != p.version_instalada) =>
-            {
-                format!(
-                    "Instalado · {}",
-                    d.version_instalada
-                        .as_deref()
-                        .unwrap_or("versión detectada por Windows")
+    let mut aplicar = || -> Resultado<()> {
+        for (i, ruta) in preparado.instalables.iter().enumerate() {
+            let pct = (20 + 79 * i / preparado.instalables.len()) as u8;
+            let ruta = base.join(ruta);
+            let codigo = if extensiones(&ruta, "exe") {
+                if sistema::firma(&ruta)? != "Intel Corporation" {
+                    return Err("Firma Intel inválida.".into());
+                }
+                avance(pct, "Esperando al instalador de Intel");
+                sistema::ejecutar_instalador(&ruta)?
+            } else {
+                avance(pct, "Instalando con Windows");
+                let salida = sistema::comando_sistema(
+                    "pnputil.exe",
+                    &[
+                        OsStr::new("/add-driver"),
+                        ruta.as_os_str(),
+                        OsStr::new("/install"),
+                    ],
+                )?;
+                let _ = writeln!(log, "{}", sistema::salida_comando(&salida));
+                salida.status.code().unwrap_or(-1)
+            };
+            let _ = writeln!(log, "Resultado: {codigo}");
+            if !matches!(codigo, 0 | 1641 | 3010) {
+                return Err(format!(
+                    "Windows devolvió el código {codigo}. Consulta el informe de instalación."
                 )
+                .into());
             }
-            Some(d) if resultado.reinicio || d.codigo_problema == Some(14) => {
-                resultado.reinicio = true;
-                "Reinicio pendiente".into()
-            }
-            Some(d) if d.codigo_problema == Some(0) => {
-                "Windows conservó el controlador actual".into()
-            }
-            Some(d) => format!(
-                "Sigue con incidencia (código {}).",
-                d.codigo_problema.unwrap_or_default()
-            ),
-            None => "El dispositivo dejó de estar presente.".into(),
-        };
-        writeln!(log, "{} · {estado}", p.dispositivo)?;
-        resultado.dispositivos.push((p.instancia.clone(), estado));
+            resultado.reinicio |= codigo != 0;
+        }
+        Ok(())
+    };
+    let error = aplicar().err().map(|e| e.to_string());
+    let despues = inventario::revisar(false);
+    let error = error.or_else(|| {
+        despues
+            .as_ref()
+            .err()
+            .map(|e| format!("No se pudo comprobar el dispositivo. {e}"))
+    });
+    for (p, d) in objetivos {
+        let actual = despues
+            .as_ref()
+            .ok()
+            .and_then(|inv| inv.dispositivos.iter().find(|d| d.instancia == p.instancia));
+        let intento = Intento::observar(
+            d,
+            actual,
+            p.oferta.version.as_deref(),
+            resultado.reinicio,
+            error.as_deref(),
+        );
+        resultado.reinicio |= intento.reinicio;
+        let _ = writeln!(log, "{} · {}", p.dispositivo, intento.estado());
+        resultado.dispositivos.push(intento);
     }
+    if let Some(error) = &error {
+        let _ = writeln!(log, "{error}");
+    }
+    resultado.aviso = error;
+    resultado.guardar_historial(ruta_historial);
     avance(100, "Comprobación completada");
     Ok(resultado)
 }

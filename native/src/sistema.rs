@@ -27,8 +27,8 @@ use windows_sys::{
         System::{Com::CoTaskMemFree, SystemInformation::GetSystemDirectoryW},
         UI::{
             Shell::{
-                FOLDERID_Downloads, FOLDERID_ProgramData, IsUserAnAdmin, SHGetKnownFolderPath,
-                ShellExecuteW,
+                FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramData, IsUserAnAdmin,
+                SHGetKnownFolderPath, ShellExecuteW,
             },
             WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL},
         },
@@ -125,6 +125,12 @@ pub fn descargas() -> Resultado<PathBuf> {
     let ruta = directorio_conocido(&FOLDERID_Downloads)?.join("ControladoresListos");
     fs::create_dir_all(&ruta)?;
     Ok(ruta)
+}
+
+pub fn ruta_historial() -> Resultado<PathBuf> {
+    Ok(directorio_conocido(&FOLDERID_LocalAppData)?
+        .join("PointPC")
+        .join("Historial"))
 }
 
 pub fn id_temporal() -> Resultado<String> {

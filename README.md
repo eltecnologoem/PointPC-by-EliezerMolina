@@ -19,6 +19,8 @@ PointPC es una aplicación portable para Windows. Revisa el equipo, descarga con
 
 Selecciona una fila con incidencias para ver recomendaciones según el código de Windows. Si falla una descarga o instalación, reintenta la fase correspondiente. **Volver al anterior** usa la versión que Windows conserva. **Reinstalar selección** vuelve a aplicar el controlador del almacén de Windows para los dispositivos seleccionados.
 
+PointPC guarda el resultado de la instalación en el historial local del usuario. Si un adaptador de red sigue con código 10, al volver a abrir la app verás **Diagnóstico del dispositivo** con el estado actual y el último intento disponible. La búsqueda ofrece versiones nuevas y deja fuera la versión activa mientras persiste el código 10.
+
 El **Manual** integrado se abre con **F1**. **Salir** espera a que la operación activa llegue a un punto seguro. Los archivos, respaldos, informes y huellas se guardan en `Descargas\ControladoresListos`.
 
 ## Requisitos y origen

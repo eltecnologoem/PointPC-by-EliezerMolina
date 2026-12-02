@@ -2,6 +2,7 @@
 
 mod app;
 mod catalogo;
+mod historial;
 mod http;
 mod inventario;
 mod mantenimiento;
@@ -10,6 +11,7 @@ mod paquetes;
 mod sistema;
 mod windows_update;
 
+use app::InicioApp;
 use sistema::Resultado;
 use std::{ffi::OsStr, fs::File, io, path::Path, process::ExitCode, sync::atomic::AtomicBool};
 
@@ -42,13 +44,37 @@ fn ejecutar() -> Resultado<()> {
             if !sistema::es_administrador() && sistema::elevar().is_ok() {
                 return Ok(());
             }
-            app::abrir(None, false)
+            app::abrir(InicioApp::Normal, false)
         }
         [a] if a == "--elevado" || a == "--solo-revision" => {
-            app::abrir(None, a == "--solo-revision")
+            app::abrir(InicioApp::Normal, a == "--solo-revision")
         }
-        [a, archivo] if a == "--prueba-ventana" => {
-            app::abrir(Some(Path::new(archivo).to_owned()), true)
+        [a, archivo] if a == "--prueba-ventana" => app::abrir(
+            InicioApp::Captura {
+                archivo: Path::new(archivo).to_owned(),
+                revisar: false,
+                historial: None,
+            },
+            true,
+        ),
+        [a, archivo] if a == "--prueba-diagnostico" => app::abrir(
+            InicioApp::Captura {
+                archivo: Path::new(archivo).to_owned(),
+                revisar: true,
+                historial: None,
+            },
+            true,
+        ),
+        [a, archivo, historial] if a == "--prueba-diagnostico" => app::abrir(
+            InicioApp::Captura {
+                archivo: Path::new(archivo).to_owned(),
+                revisar: true,
+                historial: Some(Path::new(historial).to_owned()),
+            },
+            true,
+        ),
+        [a, archivo] if a == "--vista-previa" => {
+            app::abrir(InicioApp::Optimizar(Path::new(archivo).to_owned()), false)
         }
         [a, archivo] if a == "--prueba-inventario" => {
             let inventario = inventario::revisar(false)?;

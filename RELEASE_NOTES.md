@@ -6,6 +6,7 @@ Primera versión pública de **PointPC by EliezerMolina**.
 - **Optimizar** muestra las versiones y los residuos antes de aplicar los cambios.
 - **Buscar residuos** detecta dispositivos ausentes, paquetes sin uso y nombres de red numerados. PointPC vuelve a comprobar el hardware y guarda respaldos antes de retirar paquetes.
 - Corrige el cierre inesperado al consultar el almacén de controladores OEM con permisos de administrador.
+- Guarda el resultado de cada instalación. Si un adaptador de red sigue con código 10, abre el diagnóstico y deja fuera la versión activa en la siguiente búsqueda.
 - Incluye sugerencias según el código de Windows, reintentos, reinstalación del controlador actual y recuperación de la versión anterior que Windows conserve.
 - **Manual** abre la guía sin conexión. **Verificar PointPC** muestra el SHA-256 y el estado de la firma.
 

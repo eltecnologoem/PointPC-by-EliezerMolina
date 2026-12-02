@@ -121,10 +121,19 @@ fn es_version_apropiada(dispositivo: &Dispositivo, candidata: Option<&str>) -> b
     let instalada = dispositivo.version_instalada.as_deref().and_then(version);
     match (candidata.and_then(version), instalada) {
         (Some(propuesta), Some(instalada)) => {
-            propuesta > instalada || (codigo != 0 && propuesta == instalada)
+            propuesta > instalada || (!matches!(codigo, 0 | 10) && propuesta == instalada)
         }
         _ => false,
     }
+}
+
+pub fn reintento_codigo_diez(d: &Dispositivo, propuesta: Option<&str>) -> bool {
+    d.codigo_problema == Some(10)
+        && d.version_instalada
+            .as_deref()
+            .and_then(version)
+            .zip(propuesta.and_then(version))
+            .is_some_and(|(actual, propuesta)| actual == propuesta)
 }
 
 fn detalle_oficial(
@@ -338,5 +347,27 @@ mod pruebas {
         assert!(contenido_critico("System", "Intel – UEFI – 1.0"));
         assert!(contenido_critico("DiskDrive", "Paquete 1.0"));
         assert!(!contenido_critico("Net", "Intel Wi-Fi 24.80.0.2"));
+    }
+
+    #[test]
+    fn codigo_diez_descarta_la_version_activa_y_admite_una_posterior() {
+        let mut d = Dispositivo {
+            nombre: "Adaptador de prueba".into(),
+            instancia: r"PCI\Test\1".into(),
+            clase: Some("Net".into()),
+            presente: true,
+            codigo_problema: Some(10),
+            version_instalada: Some("24.80.0.2".into()),
+            inf: Some("oem16.inf".into()),
+            ids_hardware: Vec::new(),
+            ids_compatibles: Vec::new(),
+        };
+        assert!(!es_version_apropiada(&d, Some("24.80.0.2")));
+        assert!(reintento_codigo_diez(&d, Some("24.80.0.2")));
+        assert!(es_version_apropiada(&d, Some("24.80.0.3")));
+        assert!(!reintento_codigo_diez(&d, Some("24.80.0.3")));
+        d.codigo_problema = Some(28);
+        d.version_instalada = None;
+        assert!(es_version_apropiada(&d, Some("24.80.0.2")));
     }
 }

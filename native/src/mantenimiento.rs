@@ -703,7 +703,7 @@ pub fn reinstalar(
     seleccion: &[Dispositivo],
     cancelar: &AtomicBool,
     mut avance: impl FnMut(u8, &str),
-) -> Resultado<(Vec<(String, String)>, bool)> {
+) -> Resultado<(Vec<(String, Resultado<bool>)>, bool)> {
     if !sistema::es_administrador() {
         return Err("Windows requiere permiso de administrador.".into());
     }
@@ -715,17 +715,8 @@ pub fn reinstalar(
             break;
         }
         avance((100 * i / seleccion.len()) as u8, &d.nombre);
-        let estado = match reinstalar_uno(d, &oem) {
-            Ok(v) => {
-                reinicio |= v;
-                if v {
-                    "Reinicio pendiente".into()
-                } else {
-                    "Windows reinstaló el paquete".into()
-                }
-            }
-            Err(e) => format!("Reinstalación pendiente · {e}"),
-        };
+        let estado = reinstalar_uno(d, &oem);
+        reinicio |= estado.as_ref().is_ok_and(|r| *r);
         estados.push((d.instancia.clone(), estado));
     }
     Ok((estados, reinicio))

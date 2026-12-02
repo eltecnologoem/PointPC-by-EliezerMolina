@@ -1,5 +1,6 @@
 use crate::{
     SUBTITULO, TITULO,
+    historial::{Historial, Intento},
     inventario::{self, Dispositivo, Inventario},
     mantenimiento::{self, Limpieza, Plan, Tipo},
     ofertas::{self, Propuesta},
@@ -30,7 +31,17 @@ const ICONOS: &str = include_str!("../../src/assets/Iconos.svg");
 const LOGO: &[u8] = include_bytes!("../../src/assets/Logo-Eliezer-Molina.png");
 const GUIA: &str = include_str!("../../src/assets/guia-pointpc.json");
 
-pub fn abrir(prueba: Option<PathBuf>, solo_revision: bool) -> Resultado<()> {
+pub enum InicioApp {
+    Normal,
+    Captura {
+        archivo: PathBuf,
+        revisar: bool,
+        historial: Option<PathBuf>,
+    },
+    Optimizar(PathBuf),
+}
+
+pub fn abrir(inicio: InicioApp, solo_revision: bool) -> Resultado<()> {
     let mut opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1080.0, 720.0])
@@ -51,7 +62,32 @@ pub fn abrir(prueba: Option<PathBuf>, solo_revision: bool) -> Resultado<()> {
         opciones,
         Box::new(move |cc| {
             estilo(&cc.egui_ctx);
-            Ok(Box::new(PointPc::nuevo(prueba, solo_revision)))
+            let mut app = PointPc::nuevo(solo_revision);
+            match inicio {
+                InicioApp::Normal => app.comprobar_equipo(&cc.egui_ctx),
+                InicioApp::Captura {
+                    archivo,
+                    revisar,
+                    historial,
+                } => {
+                    if let Some(ruta) = historial {
+                        app.historial = Historial::cargar(&ruta)?;
+                    }
+                    app.prueba = Some(PruebaVentana {
+                        archivo,
+                        inicio: Instant::now(),
+                        captura_pedida: false,
+                    });
+                    if revisar {
+                        app.comprobar_equipo(&cc.egui_ctx);
+                    }
+                }
+                InicioApp::Optimizar(archivo) => {
+                    app.revisar(&cc.egui_ctx, true);
+                    app.informe_vista_previa = Some(archivo);
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| format!("PointPC no pudo abrir la ventana. {e}").into())
@@ -110,6 +146,7 @@ enum Vista {
     Controladores,
     Residuos,
     Optimizar,
+    Diagnostico,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fase {
@@ -141,7 +178,6 @@ enum Terminado {
     Plan(Plan),
     Limpieza(Limpieza, Plan),
     Recuperacion(bool, Inventario),
-    Reinstalacion(Vec<(String, String)>, bool, Inventario),
 }
 
 enum Evento {
@@ -192,6 +228,7 @@ enum Confirmar {
 }
 
 struct PointPc {
+    informe_vista_previa: Option<PathBuf>,
     administrador: bool,
     vista: Vista,
     fase: Fase,
@@ -199,6 +236,9 @@ struct PointPc {
     cerrar: bool,
     prueba: Option<PruebaVentana>,
     inventario: Option<Inventario>,
+    ruta_historial: Option<PathBuf>,
+    historial: Historial,
+    diagnostico: Option<String>,
     plan: Option<Plan>,
     seleccion: HashSet<String>,
     seleccion_residuos: HashSet<String>,
@@ -223,20 +263,27 @@ struct PointPc {
 }
 
 impl PointPc {
-    fn nuevo(prueba: Option<PathBuf>, solo_revision: bool) -> Self {
+    fn nuevo(solo_revision: bool) -> Self {
         let administrador = !solo_revision && sistema::es_administrador();
+        let ruta_historial = sistema::ruta_historial().ok();
+        let historial = ruta_historial
+            .as_deref()
+            .map(Historial::cargar)
+            .transpose()
+            .unwrap_or_default()
+            .unwrap_or_default();
         Self {
+            informe_vista_previa: None,
             administrador,
             vista: Vista::Inicio,
             fase: Fase::Revision,
             trabajo: None,
             cerrar: false,
-            prueba: prueba.map(|archivo| PruebaVentana {
-                archivo,
-                inicio: Instant::now(),
-                captura_pedida: false,
-            }),
+            prueba: None,
             inventario: None,
+            ruta_historial,
+            historial,
+            diagnostico: None,
             plan: None,
             seleccion: HashSet::new(),
             seleccion_residuos: HashSet::new(),
@@ -301,6 +348,32 @@ impl PointPc {
         }
     }
 
+    fn comprobar_equipo(&mut self, ctx: &egui::Context) {
+        self.iniciar(Fase::Revision, ctx, |_, _| {
+            Ok(Terminado::Inventario(inventario::revisar(false)?))
+        });
+    }
+
+    fn dispositivo_para_diagnostico(&self) -> Option<&Dispositivo> {
+        self.inventario
+            .iter()
+            .flat_map(|inv| &inv.dispositivos)
+            .filter(|d| self.historial.requiere_diagnostico(d))
+            .min_by_key(|d| {
+                (
+                    !d.nombre.to_ascii_lowercase().contains("wi-fi"),
+                    d.nombre.as_str(),
+                    d.instancia.as_str(),
+                )
+            })
+    }
+
+    fn mostrar_diagnostico(&mut self, instancia: String) {
+        self.seleccion.remove(&instancia);
+        self.diagnostico = Some(instancia);
+        self.vista = Vista::Diagnostico;
+    }
+
     fn revisar(&mut self, ctx: &egui::Context, optimizar: bool) {
         self.vista = if optimizar {
             Vista::Optimizar
@@ -321,9 +394,7 @@ impl PointPc {
         self.detalle = None;
         self.aplicar_optimizacion = false;
         self.incluir = optimizar;
-        self.iniciar(Fase::Revision, ctx, |_, _| {
-            Ok(Terminado::Inventario(inventario::revisar(false)?))
-        });
+        self.comprobar_equipo(ctx);
     }
 
     fn buscar(&mut self, ctx: &egui::Context) {
@@ -458,6 +529,7 @@ impl PointPc {
             "intel-graficos-7092" => 2,
             _ => 1,
         });
+        let ruta_historial = self.ruta_historial.clone();
         self.iniciar(Fase::Instalacion, ctx, move |tx, cancelar| {
             let mut resultados = Vec::new();
             let total = seleccion.len();
@@ -466,7 +538,7 @@ impl PointPc {
                     break;
                 }
                 let clave = preparado.paquete.clave().to_owned();
-                let r = paquetes::instalar(&preparado, |pct, texto| {
+                let r = paquetes::instalar(&preparado, ruta_historial.as_deref(), |pct, texto| {
                     progreso(tx, &clave, pct, texto, i, total)
                 });
                 let reinicio = r.as_ref().is_ok_and(|r| r.reinicio);
@@ -589,6 +661,20 @@ impl PointPc {
         }
         match r {
             Terminado::Inventario(inv) => {
+                if matches!(self.vista, Vista::Inicio | Vista::Diagnostico) {
+                    self.inventario = Some(inv);
+                    self.mensaje = if self.administrador {
+                        String::new()
+                    } else {
+                        "Modo revisión · concede el permiso de Windows al abrir para aplicar cambios.".into()
+                    };
+                    if !cancelado && matches!(self.vista, Vista::Inicio) {
+                        if let Some(d) = self.dispositivo_para_diagnostico() {
+                            self.mostrar_diagnostico(d.instancia.clone());
+                        }
+                    }
+                    return;
+                }
                 let incidencias = inv
                     .dispositivos
                     .iter()
@@ -598,7 +684,9 @@ impl PointPc {
                     .dispositivos
                     .iter()
                     .filter(|d| {
-                        ofertas::es_consultable(d) && d.codigo_problema.is_some_and(|c| c > 0)
+                        ofertas::es_consultable(d)
+                            && d.codigo_problema.is_some_and(|c| c > 0)
+                            && !self.historial.requiere_diagnostico(d)
                     })
                     .map(|d| d.instancia.clone())
                     .collect();
@@ -611,6 +699,24 @@ impl PointPc {
                 }
             }
             Terminado::Busqueda(r, plan) => {
+                let mut aviso_informe = None;
+                if let (Some(plan), Some(archivo)) = (&plan, self.informe_vista_previa.take()) {
+                    let recuperables: Vec<_> = self.inventario.iter().flat_map(|i| &i.dispositivos)
+                        .filter(|d| mantenimiento::recuperable(d)
+                            && r.propuestas.iter().any(|p| p.instancia == d.instancia))
+                        .map(|d| serde_json::json!({"nombre": d.nombre, "version_actual": d.version_instalada}))
+                        .collect();
+                    let informe = serde_json::json!({
+                        "administrador": self.administrador, "controladores": r,
+                        "mantenimiento": plan, "recuperacion": recuperables
+                    });
+                    if let Err(e) = File::create_new(archivo)
+                        .map_err(serde_json::Error::io)
+                        .and_then(|f| serde_json::to_writer_pretty(f, &informe))
+                    {
+                        aviso_informe = Some(format!(" No se pudo guardar la vista previa. {e}"));
+                    }
+                }
                 for p in r.propuestas {
                     self.propuestas.insert(p.instancia.clone(), p);
                 }
@@ -625,9 +731,10 @@ impl PointPc {
                     self.plan = Some(plan);
                 }
                 self.mensaje = format!(
-                    "{} dispositivos con propuesta. {}",
+                    "{} dispositivos con propuesta. {}{}",
                     self.propuestas.len(),
-                    r.aviso.unwrap_or_default()
+                    r.aviso.unwrap_or_default(),
+                    aviso_informe.unwrap_or_default()
                 );
                 if !cancelado && self.automatico && matches!(self.vista, Vista::Controladores) {
                     self.pedir_descarga(ctx);
@@ -661,23 +768,43 @@ impl PointPc {
             }
             Terminado::Instalacion(resultados, inv) => {
                 let mut fallidos = 0;
+                let mut revisar_diagnostico = HashSet::new();
+                let mut avisos = Vec::new();
                 for (k, r) in resultados {
                     match r {
                         Ok(r) => {
                             self.reinicio |= r.reinicio;
-                            let verificado = r
-                                .dispositivos
-                                .iter()
-                                .all(|(_, v)| v.starts_with("Instalado"));
-                            if verificado || r.reinicio {
-                                self.completados.insert(k);
-                                for (id, _) in &r.dispositivos {
-                                    self.seleccion.remove(id);
+                            self.historial.incorporar(&r.dispositivos);
+                            let mut pendientes = false;
+                            for i in r.dispositivos {
+                                self.estados.insert(i.instancia.clone(), i.estado());
+                                if i.codigo_actual == Some(10) {
+                                    revisar_diagnostico.insert(i.instancia.clone());
+                                    if i.aplicado() && !i.reinicio {
+                                        self.seleccion.remove(&i.instancia);
+                                        if self
+                                            .propuestas
+                                            .get(&i.instancia)
+                                            .is_some_and(|p| p.oferta.version == i.version_actual)
+                                        {
+                                            self.propuestas.remove(&i.instancia);
+                                        }
+                                    }
                                 }
+                                if i.resuelto() || i.reinicio {
+                                    self.seleccion.remove(&i.instancia);
+                                } else {
+                                    pendientes = true;
+                                }
+                            }
+                            if !pendientes || r.reinicio {
+                                self.completados.insert(k);
                             } else {
                                 fallidos += 1;
                             }
-                            self.estados.extend(r.dispositivos);
+                            if let Some(aviso) = r.aviso {
+                                avisos.push(aviso);
+                            }
                         }
                         Err(error) => {
                             fallidos += 1;
@@ -692,7 +819,28 @@ impl PointPc {
                 } else {
                     format!("Instalación comprobada. {fallidos} paquetes quedaron pendientes.")
                 };
-                if self.aplicar_optimizacion && !self.reinicio && !cancelado {
+                if !avisos.is_empty() {
+                    self.mensaje.push_str(&format!(" {}", avisos.join(" ")));
+                }
+                let requiere_diagnostico = !self.reinicio
+                    && self
+                        .inventario
+                        .iter()
+                        .flat_map(|inv| &inv.dispositivos)
+                        .find(|d| {
+                            revisar_diagnostico.contains(&d.instancia)
+                                && self.historial.requiere_diagnostico(d)
+                        })
+                        .map(|d| d.instancia.clone())
+                        .is_some_and(|id| {
+                            self.mostrar_diagnostico(id);
+                            true
+                        });
+                if self.aplicar_optimizacion
+                    && !self.reinicio
+                    && !cancelado
+                    && !requiere_diagnostico
+                {
                     self.limpiar(ctx);
                 }
                 self.aplicar_optimizacion = false;
@@ -736,16 +884,6 @@ impl PointPc {
                         .into()
                 };
             }
-            Terminado::Reinstalacion(estados, reinicio, inv) => {
-                self.estados.extend(estados);
-                self.inventario = Some(inv);
-                self.reinicio |= reinicio;
-                self.mensaje = if reinicio {
-                    "Reinstalación procesada. Reinicia y verifica el resultado.".into()
-                } else {
-                    "Reinstalación procesada. Consulta el resultado en cada fila.".into()
-                };
-            }
         }
         if cancelado {
             self.mensaje = format!("Operación detenida. {}", self.mensaje);
@@ -782,7 +920,10 @@ impl eframe::App for PointPc {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
         if let Some(prueba) = &mut self.prueba {
-            if !prueba.captura_pedida && prueba.inicio.elapsed() > Duration::from_secs(2) {
+            if !prueba.captura_pedida
+                && self.trabajo.is_none()
+                && prueba.inicio.elapsed() > Duration::from_secs(2)
+            {
                 prueba.captura_pedida = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
@@ -804,10 +945,21 @@ impl eframe::App for PointPc {
                     image::ColorType::Rgba8,
                 );
                 if let Ok(file) = File::create_new(&prueba.archivo) {
+                    let d = self
+                        .inventario
+                        .iter()
+                        .flat_map(|i| &i.dispositivos)
+                        .find(|d| self.diagnostico.as_ref() == Some(&d.instancia));
                     let _ = serde_json::to_writer_pretty(
                         file,
                         &serde_json::json!({
-                            "ventana": TITULO, "version": env!("CARGO_PKG_VERSION"), "captura": resultado.is_ok(), "ancho": ancho, "alto": alto
+                            "ventana": TITULO, "version": env!("CARGO_PKG_VERSION"), "captura": resultado.is_ok(), "ancho": ancho, "alto": alto,
+                            "en_diagnostico": matches!(self.vista, Vista::Diagnostico),
+                            "diagnostico": d.map(|d| serde_json::json!({
+                                "nombre": d.nombre, "codigo": d.codigo_problema, "version": d.version_instalada,
+                                "seleccionado": self.seleccion.contains(&d.instancia),
+                                "ultimo_intento": self.historial.ultimo(d)
+                            }))
                         }),
                     );
                 }
@@ -945,26 +1097,100 @@ impl eframe::App for PointPc {
                 Vista::Controladores => self.controladores(ui, ctx, false),
                 Vista::Optimizar => self.controladores(ui, ctx, true),
                 Vista::Residuos => self.residuos(ui, ctx),
+                Vista::Diagnostico => self.diagnostico(ui, ctx),
             });
         self.dialogos(ctx);
     }
 }
 
 impl PointPc {
+    fn diagnostico(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.heading("Diagnóstico del dispositivo");
+        let Some(inv) = &self.inventario else { return };
+        let libre = self.trabajo.is_none() && self.confirmacion.is_none();
+        let d = inv
+            .dispositivos
+            .iter()
+            .find(|d| self.diagnostico.as_ref() == Some(&d.instancia))
+            .cloned();
+        if let Some(d) = &d {
+            Frame::new()
+                .fill(TARJETA)
+                .corner_radius(12)
+                .inner_margin(20)
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 42.0).max(100.0));
+                    ui.label(RichText::new(&d.nombre).size(20.0).strong());
+                    if let Some(codigo) = d.codigo_problema {
+                        let texto = match codigo {
+                            0 => "Windows informa que el dispositivo funciona.".into(),
+                            10 => "Windows no pudo iniciar el dispositivo (código 10).".into(),
+                            14 => "Windows pide reiniciar para completar el cambio (código 14)."
+                                .into(),
+                            _ => format!("Windows informa el código {codigo}."),
+                        };
+                        ui.label(texto);
+                    }
+                    ui.label(format!(
+                        "Controlador activo · {}",
+                        d.version_instalada.as_deref().unwrap_or("por confirmar")
+                    ));
+                    if let Some(i) = self.historial.ultimo(d) {
+                        let anterior = i.version_anterior.as_deref().unwrap_or("—");
+                        let detectada = i.version_actual.as_deref().unwrap_or("—");
+                        ui.separator();
+                        ui.strong("Último intento guardado");
+                        ui.label(format!("De {anterior} a {detectada} · {}", i.estado()));
+                        if let Some(error) = &i.error {
+                            ui.label(RichText::new(error).color(TENUE));
+                        }
+                    }
+                });
+            if d.codigo_problema == Some(10) {
+                ui.add_space(5.0);
+                ui.label("La búsqueda excluye la versión que ya está activa. Si el problema empezó tras una actualización, Windows puede recuperar el controlador anterior cuando conserva un respaldo.");
+            }
+        } else {
+            ui.label("El dispositivo ya no aparece en el inventario actual de Windows.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if boton(ui, libre, "refresh", "Comprobar estado", "Vuelve a leer la versión y el estado del dispositivo.", true) {
+                self.comprobar_equipo(ctx);
+            }
+            if boton(ui, libre, "scan", "Ver controladores", "Abre la revisión para buscar versiones nuevas y ver otros dispositivos.", false) {
+                self.revisar(ctx, false);
+            }
+            if let Some(d) = &d {
+                if boton(ui, true, "select", "Copiar diagnóstico", "Copia la versión, el código de Windows y los IDs de hardware.", false) {
+                    ctx.copy_text(format!("{}\nControlador: {}\nCódigo de Windows: {}\n{}", d.nombre,
+                        d.version_instalada.as_deref().unwrap_or("—"),
+                        d.codigo_problema.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                        d.ids_hardware.join("\n")));
+                    self.mensaje = "Diagnóstico copiado.".into();
+                }
+                if boton(ui, libre && self.administrador && mantenimiento::recuperable(d) && !self.reinicio,
+                    "refresh", "Volver al anterior", "Solicita a Windows la versión anterior que conserve. Antes verás una confirmación.", false) {
+                    self.confirmacion = Some(Confirmar::Recuperar(d.clone()));
+                }
+            }
+        });
+    }
+
     fn inicio(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let libre = self.trabajo.is_none();
         ui.heading("¿Qué quieres hacer?");
         ui.add_space(10.0);
         ui.columns(2, |cols| {
-            if tarjeta(&mut cols[0], "optimize", "Optimizar", "Revisa actualizaciones, incidencias y residuos. Confirma el plan antes de aplicar los cambios.", true) {
+            if tarjeta(&mut cols[0], "optimize", "Optimizar", "Revisa actualizaciones, incidencias y residuos. Confirma el plan antes de aplicar los cambios.", true) && libre {
                 self.revisar(ctx, true);
             }
-            if tarjeta(&mut cols[1], "scan", "Revisar controladores", "Encuentra los dispositivos con problemas y busca los controladores para tu equipo.", false) {
+            if tarjeta(&mut cols[1], "scan", "Revisar controladores", "Encuentra los dispositivos con problemas y busca los controladores para tu equipo.", false) && libre {
                 self.revisar(ctx, false);
             }
         });
         ui.add_space(12.0);
         ui.columns(2, |cols| {
-            if tarjeta(&mut cols[0], "clean", "Buscar residuos", "Revisa dispositivos desconectados, paquetes antiguos y nombres de red con números al final.", false) {
+            if tarjeta(&mut cols[0], "clean", "Buscar residuos", "Revisa dispositivos desconectados, paquetes antiguos y nombres de red con números al final.", false) && libre {
                 self.buscar_residuos(ctx);
             }
             if tarjeta(&mut cols[1], "help", "Manual de uso", "Aprende a instalar, recuperar un controlador y comprobar que PointPC es genuino.", false) {
@@ -998,6 +1224,23 @@ impl PointPc {
                 ))
                 .color(TENUE),
             );
+        }
+        if let Some(d) = self.dispositivo_para_diagnostico() {
+            let id = d.instancia.clone();
+            if boton(
+                ui,
+                libre,
+                "scan",
+                "Abrir diagnóstico",
+                &format!(
+                    "Revisa por qué Windows sigue informando una incidencia en {}.",
+                    d.nombre
+                ),
+                true,
+            ) {
+                self.mostrar_diagnostico(id);
+                return;
+            }
         }
         ui.horizontal_wrapped(|ui| {
             for (fase, s) in [
@@ -1187,6 +1430,12 @@ impl PointPc {
                                 }
                                 Some(28) => "Falta controlador".into(),
                                 Some(14) => "Reinicio pendiente".into(),
+                                Some(10)
+                                    if propuesta.is_none()
+                                        && self.historial.requiere_diagnostico(d) =>
+                                {
+                                    "Diagnóstico · código 10".into()
+                                }
                                 Some(c) if optimizar && propuesta.is_some() => {
                                     format!("Corregir incidencia {c}")
                                 }
@@ -1531,15 +1780,45 @@ impl PointPc {
                     })
                     .cloned()
                     .collect();
+                let ruta_historial = self.ruta_historial.clone();
                 self.iniciar(Fase::Instalacion, ctx, move |tx, cancelar| {
                     let (estados, reinicio) =
                         mantenimiento::reinstalar(&ds, cancelar, |pct, texto| {
                             progreso(tx, "", pct, texto, 0, 1)
                         })?;
-                    Ok(Terminado::Reinstalacion(
-                        estados,
+                    let inv = inventario::revisar(false);
+                    let mut r = Instalacion {
                         reinicio,
-                        inventario::revisar(false)?,
+                        ..Default::default()
+                    };
+                    for (id, estado) in estados {
+                        let Some(antes) = ds.iter().find(|d| d.instancia == id) else {
+                            continue;
+                        };
+                        let despues = inv
+                            .as_ref()
+                            .ok()
+                            .and_then(|i| i.dispositivos.iter().find(|d| d.instancia == id));
+                        let pendiente = estado.as_ref().is_ok_and(|r| *r);
+                        let error = estado.err().map(|e| e.to_string()).or_else(|| {
+                            inv.as_ref()
+                                .err()
+                                .map(|e| format!("No se pudo comprobar el dispositivo. {e}"))
+                        });
+                        let intento = Intento::observar(
+                            antes,
+                            despues,
+                            antes.version_instalada.as_deref(),
+                            pendiente,
+                            error.as_deref(),
+                        );
+                        r.reinicio |= intento.reinicio;
+                        r.dispositivos.push(intento);
+                    }
+                    r.guardar_historial(ruta_historial.as_deref());
+                    Ok(Terminado::Instalacion(
+                        vec![("reinstalacion".into(), Ok(r))],
+                        inv.ok(),
                     ))
                 });
             }
