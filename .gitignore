@@ -1,0 +1,15 @@
+*.log
+*.zip
+*.cab
+*.sys
+*.exe
+*.cat
+*.png
+!/src/assets/Logo-Eliezer-Molina.png
+!/docs/pointpc.png
+.parcial-*/
+incompleto-*/
+Mantenimiento-*/
+Descargas/
+ControladoresListos-*.json
+/release/
