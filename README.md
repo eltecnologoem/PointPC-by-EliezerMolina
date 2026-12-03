@@ -10,7 +10,7 @@ PointPC es una aplicación portable para Windows. Revisa el equipo, descarga con
 
 ## Cómo usar PointPC
 
-1. Descarga `PointPC.exe` directamente o extrae `PointPC-portable.zip` desde **Assets**. Abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
+1. Descarga `PointPC.exe` directamente. Si prefieres el ZIP, descarga `PointPC-portable.zip` desde **Assets** y extráelo. Abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
 2. En **Revisar controladores**, elige los dispositivos. **Solo faltantes** marca los que no tienen controlador. **Incluir instalados** permite buscar actualizaciones y acceder a la reinstalación.
 3. Pulsa **Buscar selección**. PointPC consulta Windows Update y usa el Catálogo de Microsoft, ASUS o Intel cuando encuentra una coincidencia admisible. Puedes dejar que descargue los paquetes al terminar la búsqueda. Si hay términos pendientes, revísalos y acéptalos una vez para ese lote.
 4. Pulsa **Autorizar instalación**. PointPC comprueba el estado de los dispositivos al finalizar e indica si Windows pide reiniciar.
