@@ -2,7 +2,7 @@
 
 **Encuentra e instala los controladores que le faltan a tu PC**
 
-[Sitio oficial de PointPC](https://eliezermolina.org/recursos/point-pc) · [Descargar la última versión](https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest/download/PointPC-portable.zip) · [Notas de la versión v1.0](RELEASE_NOTES.md)
+[Sitio oficial de PointPC](https://eliezermolina.org/recursos/point-pc) · [Descargar la última versión](https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest) · [Notas de la versión v1.0](RELEASE_NOTES.md)
 
 ![Pantalla inicial de PointPC con las opciones Optimizar, Revisar controladores, Buscar residuos y Manual de uso](docs/pointpc.png)
 
@@ -10,7 +10,7 @@ PointPC es una aplicación portable para Windows. Revisa el equipo, descarga con
 
 ## Cómo usar PointPC
 
-1. Extrae y abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
+1. En la página de la última versión, abre **Assets** y descarga `PointPC-portable.zip`. Extrae y abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
 2. En **Revisar controladores**, elige los dispositivos. **Solo faltantes** marca los que no tienen controlador. **Incluir instalados** permite buscar actualizaciones y acceder a la reinstalación.
 3. Pulsa **Buscar selección**. PointPC consulta Windows Update y usa el Catálogo de Microsoft, ASUS o Intel cuando encuentra una coincidencia admisible. Puedes dejar que descargue los paquetes al terminar la búsqueda. Si hay términos pendientes, revísalos y acéptalos una vez para ese lote.
 4. Pulsa **Autorizar instalación**. PointPC comprueba el estado de los dispositivos al finalizar e indica si Windows pide reiniciar.
