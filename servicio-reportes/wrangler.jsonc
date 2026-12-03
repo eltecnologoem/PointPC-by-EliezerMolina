@@ -1,0 +1,21 @@
+{
+  "name": "pointpc-reportes",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "routes": [
+    { "pattern": "eliezermolina.org/api/point-pc/reportes", "zone_name": "eliezermolina.org" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "REPORTES",
+      "database_name": "pointpc-reportes",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "ratelimits": [
+    { "name": "LIMITE_REPORTES", "namespace_id": "12022026", "simple": { "limit": 5, "period": 60 } }
+  ]
+}

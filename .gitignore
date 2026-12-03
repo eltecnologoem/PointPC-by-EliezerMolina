@@ -14,3 +14,5 @@ Descargas/
 ControladoresListos-*.json
 /release/*
 !/release/latest.json
+/servicio-reportes/.wrangler/
+/servicio-reportes/wrangler.production.json
