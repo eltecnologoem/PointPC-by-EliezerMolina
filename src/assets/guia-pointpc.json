@@ -45,7 +45,8 @@
     "parrafos": [
       "Abre Reportar problema para revisar el último fallo o interrupción guardados. El resumen sigue disponible si cierras PointPC y vuelves a abrirlo.",
       "En la lista de dispositivos con incidencias o desde Diagnóstico, pulsa Reportar diagnóstico para incluir el código de Windows, el modelo de hardware compatible y las versiones disponibles del controlador.",
-      "Revisa el resumen y elige Abrir en GitHub. En el navegador puedes editarlo y enviarlo con tu cuenta. Los Issues publicados en el repositorio son públicos. Si prefieres compartirlo por otro medio, elige Copiar reporte."
+      "Revisa el resumen y pulsa Enviar reporte. Verás un número de referencia cuando PointPC confirme la recepción. El reporte llega en privado y no te pide cuenta ni correo.",
+      "Si estás sin conexión, abre Reportar problema y pulsa Reintentar envío cuando vuelva Internet. Para otras formas de compartir, usa Copiar reporte u Opciones avanzadas → Abrir en GitHub. Los Issues de GitHub publicados son públicos."
     ]
   },
   {

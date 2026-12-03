@@ -74,6 +74,26 @@ impl CatalogoHttp {
     }
 
     pub fn texto(&self, ruta: &str, post: Option<&[u8]>, limite: Instant) -> io::Result<String> {
+        self.respuesta(
+            ruta,
+            post.map(|datos| {
+                (
+                    w!("Content-Type: application/x-www-form-urlencoded\r\n"),
+                    datos,
+                )
+            }),
+            MAX_HTML as u64,
+            limite,
+        )
+    }
+
+    fn respuesta(
+        &self,
+        ruta: &str,
+        post: Option<(*const u16, &[u8])>,
+        maximo: u64,
+        limite: Instant,
+    ) -> io::Result<String> {
         if Instant::now() >= limite {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -82,7 +102,7 @@ impl CatalogoHttp {
         leer(
             &req,
             &mut cuerpo,
-            MAX_HTML as u64,
+            maximo,
             limite,
             &AtomicBool::new(false),
             |_| {},
@@ -90,7 +110,7 @@ impl CatalogoHttp {
         String::from_utf8(cuerpo).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
-    fn solicitar(&self, ruta: &str, post: Option<&[u8]>) -> io::Result<Handle> {
+    fn solicitar(&self, ruta: &str, post: Option<(*const u16, &[u8])>) -> io::Result<Handle> {
         let ruta: Vec<u16> = ruta.encode_utf16().chain([0]).collect();
         let req = Handle::abrir(unsafe {
             WinHttpOpenRequest(
@@ -117,11 +137,7 @@ impl CatalogoHttp {
             )
         })?;
         let (headers, longitud, cuerpo) = match post {
-            Some(datos) => (
-                w!("Content-Type: application/x-www-form-urlencoded\r\n"),
-                u32::MAX,
-                datos,
-            ),
+            Some((headers, datos)) => (headers, u32::MAX, datos),
             None => (null(), 0, &[][..]),
         };
         comprobar(unsafe {
@@ -169,6 +185,15 @@ impl CatalogoHttp {
 
 pub fn consultar_publicacion(ruta: &str, limite: Instant) -> io::Result<String> {
     CatalogoHttp::conectar("api.github.com")?.consultar(ruta, limite)
+}
+
+pub fn enviar_reporte(datos: &[u8], limite: Instant) -> io::Result<String> {
+    CatalogoHttp::conectar("eliezermolina.org")?.respuesta(
+        "/api/point-pc/reportes",
+        Some((w!("Content-Type: application/json\r\n"), datos)),
+        1024,
+        limite,
+    )
 }
 
 pub fn descargar(

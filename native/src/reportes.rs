@@ -1,6 +1,7 @@
 use crate::{
     actualizacion::REPOSITORIO,
     historial::Intento,
+    http,
     inventario::{self, Dispositivo},
     sistema,
 };
@@ -12,11 +13,12 @@ use std::{
     io::{self, Read},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 
 const ULTIMO: &str = "ultimo.json";
+const PENDIENTE: &str = "pendiente.json";
 const PREFIJO: &str = "en-curso-";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -135,6 +137,10 @@ pub struct Reporte {
     anterior: Option<String>,
     propuesta: Option<String>,
     actual: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identificador: Option<String>,
+    #[serde(default)]
+    recibido: bool,
 }
 
 fn version_numerica(valor: &str) -> Option<&str> {
@@ -164,6 +170,8 @@ impl Reporte {
             anterior: None,
             propuesta: None,
             actual: None,
+            identificador: sistema::id_temporal().ok(),
+            recibido: false,
         }
     }
 
@@ -285,7 +293,54 @@ impl Reporte {
         url
     }
 
+    pub fn referencia(&self) -> Option<String> {
+        self.recibido
+            .then(|| referencia(self.identificador()))
+            .flatten()
+    }
+
+    pub fn identificador(&self) -> Option<&str> {
+        self.identificador.as_deref().filter(|&id| id_valido(id))
+    }
+
+    pub fn enviar(&self) -> io::Result<String> {
+        let id = self.identificador().ok_or(io::ErrorKind::InvalidInput)?;
+        let cuerpo = self.solicitud(id)?;
+        let cuerpo_respuesta =
+            http::enviar_reporte(&cuerpo, Instant::now() + Duration::from_secs(12))?;
+        #[derive(Deserialize)]
+        struct Acuse {
+            referencia: String,
+        }
+        let acuse: Acuse = serde_json::from_str(&cuerpo_respuesta)?;
+        if Some(acuse.referencia.as_str()) != referencia(Some(id)).as_deref() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(acuse.referencia)
+    }
+
+    fn solicitud(&self, id: &str) -> io::Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "esquema": 1,
+            "id": id,
+            "version": version_numerica(&self.version).unwrap_or(env!("CARGO_PKG_VERSION")),
+            "windows": self.windows,
+            "fase": self.fase,
+            "motivo": self.motivo,
+            "codigo": self.codigo,
+            "modelo": self.modelo.as_ref().map(ToString::to_string),
+            "codigo_dispositivo": self.codigo_dispositivo,
+            "anterior": self.anterior.as_deref().and_then(version_numerica),
+            "propuesta": self.propuesta.as_deref().and_then(version_numerica),
+            "actual": self.actual.as_deref().and_then(version_numerica),
+        }))?)
+    }
+
     fn guardar_en(&self, ruta: &Path) -> sistema::Resultado<()> {
+        self.escribir(ruta, ULTIMO)
+    }
+
+    fn escribir(&self, ruta: &Path, nombre: &str) -> sistema::Resultado<()> {
         fs::create_dir_all(ruta)?;
         let temporal = ruta.join(format!("{}.tmp", sistema::id_temporal()?));
         let mut archivo = File::create_new(&temporal)?;
@@ -296,12 +351,23 @@ impl Reporte {
         })();
         drop(archivo);
         let resultado =
-            resultado.and_then(|()| fs::rename(&temporal, ruta.join(ULTIMO)).map_err(Into::into));
+            resultado.and_then(|()| fs::rename(&temporal, ruta.join(nombre)).map_err(Into::into));
         if resultado.is_err() {
             let _ = fs::remove_file(temporal);
         }
         resultado
     }
+}
+
+fn id_valido(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn referencia(id: Option<&str>) -> Option<String> {
+    Some(format!("PPC-{}", id?.to_ascii_uppercase()))
 }
 
 struct EnCurso {
@@ -322,21 +388,86 @@ impl Drop for EnCurso {
 pub struct Registro {
     ruta: Option<PathBuf>,
     ultimo: Option<Reporte>,
+    pendiente: Option<Reporte>,
     en_curso: Option<EnCurso>,
 }
 
 impl Registro {
     pub fn abrir(ruta: Option<PathBuf>) -> Self {
         let ultimo = ruta.as_deref().and_then(recuperar);
+        let pendiente = ruta
+            .as_deref()
+            .and_then(|r| File::open(r.join(PENDIENTE)).ok())
+            .as_ref()
+            .and_then(leer)
+            .filter(|r| r.identificador().is_some() && r.referencia().is_none());
         Self {
             ruta,
             ultimo,
+            pendiente,
             en_curso: None,
         }
     }
 
     pub fn ultimo(&self) -> Option<&Reporte> {
         self.ultimo.as_ref()
+    }
+
+    pub fn pendiente(&self) -> Option<&Reporte> {
+        self.pendiente.as_ref()
+    }
+
+    pub fn preparar_envio(&mut self, reporte: &mut Reporte) -> sistema::Resultado<()> {
+        if self
+            .pendiente
+            .as_ref()
+            .is_some_and(|p| p.identificador() != reporte.identificador())
+        {
+            return Err("Hay un reporte pendiente. Ábrelo para reintentar el envío.".into());
+        }
+        if reporte.identificador().is_none() {
+            reporte.identificador = Some(sistema::id_temporal()?);
+        }
+        if let Some(ruta) = &self.ruta {
+            reporte.escribir(ruta, PENDIENTE)?;
+        }
+        self.pendiente = Some(reporte.clone());
+        Ok(())
+    }
+
+    pub fn confirmar_envio(&mut self, id: &str) {
+        let Some(pendiente) = self
+            .pendiente
+            .as_ref()
+            .filter(|p| p.identificador() == Some(id))
+        else {
+            return;
+        };
+        let mut recibido = pendiente.clone();
+        recibido.recibido = true;
+        let guardar_acuse = self
+            .ultimo
+            .as_ref()
+            .is_none_or(|r| match r.identificador() {
+                Some(anterior) => anterior == id,
+                None => r.instante == recibido.instante,
+            });
+        if guardar_acuse {
+            self.ultimo = Some(recibido.clone());
+        }
+        if let Some(ruta) = &self.ruta
+            && (!guardar_acuse || recibido.guardar_en(ruta).is_ok())
+            && recibido.escribir(ruta, PENDIENTE).is_ok()
+        {
+            let _ = fs::remove_file(ruta.join(PENDIENTE));
+        }
+        self.pendiente = None;
+    }
+
+    pub fn mostrar_confirmacion(reporte: &mut Reporte, id: &str) {
+        if reporte.identificador() == Some(id) {
+            reporte.recibido = true;
+        }
     }
 
     pub fn guardar(&mut self, reporte: Reporte) {
@@ -484,6 +615,47 @@ mod pruebas {
         let campos: std::collections::HashMap<_, _> = enlace.query_pairs().collect();
         assert_eq!(campos["body"], texto);
         assert_eq!(campos["title"], reporte.titulo());
+    }
+
+    #[test]
+    fn conserva_el_envio_pendiente_y_la_referencia_despues_de_reabrir() -> sistema::Resultado<()> {
+        let ruta = std::env::temp_dir().join(format!("pointpc-envio-{}", sistema::id_temporal()?));
+        let mut registro = Registro::abrir(Some(ruta.clone()));
+        let mut reporte = Reporte::nuevo(Fase::Instalacion, Motivo::Fallo);
+        registro.guardar(reporte.clone());
+        registro.preparar_envio(&mut reporte)?;
+        let id = reporte.identificador().unwrap().to_owned();
+        let cuerpo: serde_json::Value = serde_json::from_slice(&reporte.solicitud(&id)?)?;
+        assert_eq!(cuerpo["id"], id);
+        assert_eq!(cuerpo["esquema"], 1);
+        for dato_local in [
+            "instante",
+            "identificador",
+            "recibido",
+            "correo",
+            "instancia",
+        ] {
+            assert!(cuerpo.get(dato_local).is_none());
+        }
+
+        let mut reabierto = Registro::abrir(Some(ruta.clone()));
+        assert_eq!(
+            reabierto.pendiente().unwrap().identificador(),
+            Some(id.as_str())
+        );
+        assert_eq!(reabierto.pendiente().unwrap().referencia(), None);
+        let mut otro = Reporte::nuevo(Fase::Revision, Motivo::Fallo);
+        assert!(reabierto.preparar_envio(&mut otro).is_err());
+        reabierto.confirmar_envio(&id);
+        let confirmado = Registro::abrir(Some(ruta.clone()));
+        assert!(confirmado.pendiente().is_none());
+        assert_eq!(
+            confirmado.ultimo().unwrap().referencia(),
+            Some(format!("PPC-{}", id.to_ascii_uppercase()))
+        );
+        fs::remove_file(ruta.join(ULTIMO))?;
+        fs::remove_dir(&ruta)?;
+        Ok(())
     }
 
     #[test]

@@ -273,6 +273,8 @@ struct PointPc {
     ver_actualizaciones: bool,
     reportes: Registro,
     reporte_abierto: Option<Reporte>,
+    envio_reporte: Option<(String, Receiver<std::io::Result<String>>)>,
+    error_envio_reporte: Option<&'static str>,
 }
 
 impl PointPc {
@@ -327,6 +329,8 @@ impl PointPc {
             ver_actualizaciones: false,
             reportes: Registro::default(),
             reporte_abierto: None,
+            envio_reporte: None,
+            error_envio_reporte: None,
         }
     }
 
@@ -723,6 +727,65 @@ impl PointPc {
         let reporte = reporte.dispositivo(d, propuesta);
         self.reportes.guardar(reporte.clone());
         self.reporte_abierto = Some(reporte);
+        self.error_envio_reporte = None;
+    }
+
+    fn enviar_reporte(&mut self, ctx: &egui::Context) {
+        let Some(reporte) = &mut self.reporte_abierto else {
+            return;
+        };
+        if self.envio_reporte.is_some() || reporte.referencia().is_some() {
+            return;
+        }
+        self.error_envio_reporte = None;
+        if self.reportes.preparar_envio(reporte).is_err() {
+            self.error_envio_reporte =
+                Some("No pudimos guardar el envío pendiente. Puedes copiar el reporte.");
+            return;
+        }
+        let Some(id) = reporte.identificador().map(str::to_owned) else {
+            return;
+        };
+        let reporte = reporte.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        let hilo = std::thread::Builder::new()
+            .name("enviar-reporte".into())
+            .spawn(move || {
+                let _ = tx.send(reporte.enviar());
+                ctx.request_repaint();
+            });
+        if hilo.is_err() {
+            self.error_envio_reporte = Some("No se pudo iniciar el envío. Puedes reintentarlo.");
+            return;
+        }
+        self.envio_reporte = Some((id, rx));
+    }
+
+    fn recibir_envio_reporte(&mut self) {
+        let Some((_, canal)) = &self.envio_reporte else {
+            return;
+        };
+        let resultado = match canal.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::ErrorKind::BrokenPipe.into()),
+        };
+        let (id, _) = self.envio_reporte.take().expect("envío activo");
+        match resultado {
+            Ok(referencia) => {
+                self.reportes.confirmar_envio(&id);
+                if let Some(reporte) = &mut self.reporte_abierto {
+                    Registro::mostrar_confirmacion(reporte, &id);
+                }
+                self.mensaje = format!("Reporte recibido · {referencia}");
+            }
+            Err(_) => {
+                self.error_envio_reporte = Some(
+                    "Todavía no pudimos confirmar la recepción. Tu reporte quedó guardado. Puedes reintentar.",
+                );
+            }
+        }
     }
 
     fn terminado(&mut self, resultado: Resultado<Terminado>, ctx: &egui::Context, cancelado: bool) {
@@ -1047,6 +1110,7 @@ impl eframe::App for PointPc {
         }
         self.resolver(ctx);
         self.actualizacion.recibir();
+        self.recibir_envio_reporte();
         if self.trabajo.is_some() || self.prueba.is_some() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
@@ -1208,20 +1272,29 @@ impl eframe::App for PointPc {
                         self.confirmacion.is_none() && !self.cerrar,
                         "report",
                         "Reportar problema",
-                        if self.reportes.ultimo().is_some() {
+                        if self.reportes.pendiente().is_some() {
+                            "Abre el reporte que quedó pendiente de enviar."
+                        } else if self.reportes.ultimo().is_some() {
                             "Abre la vista previa del último reporte guardado."
                         } else {
-                            "Prepara un resumen para reportar un problema en GitHub."
+                            "Prepara un reporte privado que puedes enviar sin cuenta."
                         },
-                        self.reportes
-                            .ultimo()
-                            .is_some_and(|r| r.motivo != Motivo::Manual),
+                        self.reportes.pendiente().is_some()
+                            || self
+                                .reportes
+                                .ultimo()
+                                .is_some_and(|r| r.motivo != Motivo::Manual),
                     ) {
-                        let reporte = self.reportes.ultimo().cloned().unwrap_or_else(|| {
-                            let nuevo = Reporte::nuevo(Fase::General, Motivo::Manual);
-                            self.reportes.guardar(nuevo.clone());
-                            nuevo
-                        });
+                        let reporte = self
+                            .reportes
+                            .pendiente()
+                            .or_else(|| self.reportes.ultimo())
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                let nuevo = Reporte::nuevo(Fase::General, Motivo::Manual);
+                                self.reportes.guardar(nuevo.clone());
+                                nuevo
+                            });
                         self.reporte_abierto = Some(reporte);
                     }
                     let nueva = match &self.actualizacion {
@@ -1993,6 +2066,12 @@ impl PointPc {
     fn dialogos(&mut self, ctx: &egui::Context) {
         if let Some(reporte) = &self.reporte_abierto {
             let mut abierto = true;
+            let mut enviar = false;
+            let mut mostrar_pendiente = false;
+            let otro_pendiente = self
+                .reportes
+                .pendiente()
+                .filter(|p| p.identificador() != reporte.identificador());
             egui::Window::new("Vista previa del reporte")
                 .open(&mut abierto)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -2000,7 +2079,7 @@ impl PointPc {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    ui.label("Revisa los datos que se incluirán. En GitHub podrás editar el reporte y describir qué pasó. Si lo publicas, cualquiera podrá leerlo.");
+                    ui.label("Revisa los datos que recibirá el equipo de PointPC. El reporte es privado y puedes enviarlo sin cuenta.");
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical().max_height(270.0).show(ui, |ui| {
                         egui::Grid::new("datos_reporte").spacing([16.0, 7.0]).striped(true).show(ui, |ui| {
@@ -2012,19 +2091,44 @@ impl PointPc {
                         });
                     });
                     ui.add_space(8.0);
+                    if let Some(referencia) = reporte.referencia() {
+                        ui.strong("Reporte recibido. Gracias por ayudarnos.");
+                        ui.add(egui::Label::new(RichText::new(referencia).monospace()).selectable(true))
+                            .on_hover_text("Número de referencia del reporte.");
+                    } else if self.envio_reporte.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().color(ACENTO));
+                            ui.label("Enviando reporte…");
+                        });
+                    } else if let Some(error) = self.error_envio_reporte {
+                        ui.label(error);
+                    }
                     ui.horizontal_wrapped(|ui| {
-                        if boton(ui, true, "link", "Abrir en GitHub", "Abre el formulario con este reporte. En GitHub podrás enviarlo con tu cuenta.", true)
-                            && sistema::abrir_ruta(reporte.enlace().as_str()).is_err()
-                        {
-                            self.mensaje = "Windows no pudo abrir GitHub. Puedes copiar el reporte.".into();
+                        if otro_pendiente.is_some() {
+                            mostrar_pendiente = boton(ui, true, "report", "Ver reporte pendiente", "Abre el reporte que quedó guardado antes de completar el envío.", true);
+                        } else if reporte.referencia().is_none() {
+                            let reintentar = self.reportes.pendiente().is_some();
+                            enviar = boton(ui, self.envio_reporte.is_none(), "report", if reintentar { "Reintentar envío" } else { "Enviar reporte" },
+                                "Envía este resumen en privado al equipo de PointPC. No requiere una cuenta.", true);
                         }
                         if boton(ui, true, "select", "Copiar reporte", "Copia el título y el resumen para compartirlos por otro medio.", false) {
                             ctx.copy_text(format!("{}\n\n{}", reporte.titulo(), reporte.texto()));
                             self.mensaje = "Reporte copiado.".into();
                         }
                     });
+                    ui.collapsing("Opciones avanzadas", |ui| {
+                        if boton(ui, true, "link", "Abrir en GitHub", "Abre un Issue prellenado. GitHub requiere iniciar sesión y los Issues publicados son públicos.", false)
+                            && sistema::abrir_ruta(reporte.enlace().as_str()).is_err()
+                        {
+                            self.mensaje = "Windows no pudo abrir GitHub. Puedes copiar el reporte.".into();
+                        }
+                    });
                 });
-            if !abierto {
+            if mostrar_pendiente {
+                self.reporte_abierto = otro_pendiente.cloned();
+            } else if enviar {
+                self.enviar_reporte(ctx);
+            } else if !abierto {
                 self.reporte_abierto = None;
             }
         }

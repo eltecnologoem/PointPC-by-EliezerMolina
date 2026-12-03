@@ -7,7 +7,7 @@ Extrae `PointPC.exe` y ábrelo con doble clic en Windows 10 22H2 o Windows 11 de
 - **Optimizar** revisa controladores y residuos. Comprueba el plan y confirma los cambios que quieres aplicar.
 - **Revisar controladores** permite seleccionar dispositivos, preparar descargas y autorizar la instalación.
 - **Buscar residuos** encuentra referencias de hardware retirado y nombres de red como «Wi‑Fi 2».
-- **Reportar problema** muestra el último fallo guardado y permite copiarlo o abrir un Issue en GitHub para revisarlo antes de enviarlo.
+- **Reportar problema** permite revisar el último fallo y enviarlo en privado sin cuenta. Puedes reintentar más tarde si el equipo está sin conexión. **Opciones avanzadas** abre GitHub para quien prefiera publicar un Issue.
 - **Actualizaciones** consulta la última versión publicada. Si hay una más reciente, descarga el ZIP oficial y extrae el nuevo ejecutable.
 - **Manual** o **F1** abre la guía integrada. **Salir** cierra la app cuando termina la acción en curso.
 

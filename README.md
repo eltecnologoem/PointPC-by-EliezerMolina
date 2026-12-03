@@ -25,7 +25,7 @@ El **Manual** integrado se abre con **F1**. **Salir** espera a que la operación
 
 Al abrirse, PointPC consulta en segundo plano la última versión estable publicada en GitHub. También puedes usar **Actualizaciones** para consultarla. Si hay una versión nueva, pulsa **Descargar ZIP**, extrae el archivo y abre el nuevo `PointPC.exe` cuando hayas cerrado la versión anterior.
 
-Si una operación falla, **Reportar problema** muestra el último resumen guardado, incluso después de cerrar PointPC. Desde un dispositivo con incidencias, **Reportar diagnóstico** incluye el código de Windows y las versiones del controlador disponibles. Revisa los datos y elige **Abrir en GitHub** para editar y publicar el Issue con tu cuenta, o **Copiar reporte** para compartirlo por otro medio. El resumen excluye nombres de usuario, rutas, números de serie y registros completos.
+Si una operación falla, **Reportar problema** muestra el último resumen guardado. Desde un dispositivo con incidencias, **Reportar diagnóstico** incluye el código de Windows y las versiones del controlador disponibles. Revisa los datos y pulsa **Enviar reporte**. El equipo lo recibirá en privado y verás un número de referencia. Si la conexión falla, podrás reintentar incluso después de cerrar PointPC. **Copiar reporte** y **Opciones avanzadas → Abrir en GitHub** siguen disponibles. El resumen excluye nombres de usuario, correos, rutas, números de serie y registros completos.
 
 ## Requisitos y origen
 
@@ -55,6 +55,8 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 El resultado es `native\target\x86_64-pc-windows-msvc\release\PointPC.exe`. El enlazador usa el runtime estático. La versión visible y los metadatos del EXE se generan a partir de `native/Cargo.toml`.
 
 ## Publicar una versión
+
+El [servicio de reportes](servicio-reportes/README.md) se despliega por separado del EXE.
 
 1. Verifica el EXE en Windows y, si dispones del certificado de firma, fírmalo con `tools\Firmar-Lanzador.ps1` antes de empaquetar.
 2. Ejecuta `tools\Empaquetar.ps1 -Exe <ruta a PointPC.exe>`. El script genera `PointPC.exe`, `PointPC-portable.zip` y `PointPC-SHA256.txt` en `release/<etiqueta>/`. Conserva cada compilación final en su carpeta de versión.
