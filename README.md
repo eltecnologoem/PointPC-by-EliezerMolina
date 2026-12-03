@@ -2,7 +2,7 @@
 
 **Encuentra e instala los controladores que le faltan a tu PC**
 
-[Sitio oficial de PointPC](https://eliezermolina.org/recursos/point-pc) · [Descargar la última versión](https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest) · [Notas de la versión v1.0](RELEASE_NOTES.md)
+[Sitio oficial de PointPC](https://eliezermolina.org/recursos/point-pc) · [Descargar PointPC.exe](https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest/download/PointPC.exe) · [Última versión y ZIP portable](https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest) · [Notas de la versión v1.0](RELEASE_NOTES.md)
 
 ![Pantalla inicial de PointPC con las opciones Optimizar, Revisar controladores, Buscar residuos y Manual de uso](docs/pointpc.png)
 
@@ -10,7 +10,7 @@ PointPC es una aplicación portable para Windows. Revisa el equipo, descarga con
 
 ## Cómo usar PointPC
 
-1. En la página de la última versión, abre **Assets** y descarga `PointPC-portable.zip`. Extrae y abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
+1. Descarga `PointPC.exe` directamente o extrae `PointPC-portable.zip` desde **Assets**. Abre `PointPC.exe`. Concede el permiso inicial de Windows para aplicar cambios. Puedes cancelar el permiso y usar el modo revisión.
 2. En **Revisar controladores**, elige los dispositivos. **Solo faltantes** marca los que no tienen controlador. **Incluir instalados** permite buscar actualizaciones y acceder a la reinstalación.
 3. Pulsa **Buscar selección**. PointPC consulta Windows Update y usa el Catálogo de Microsoft, ASUS o Intel cuando encuentra una coincidencia admisible. Puedes dejar que descargue los paquetes al terminar la búsqueda. Si hay términos pendientes, revísalos y acéptalos una vez para ese lote.
 4. Pulsa **Autorizar instalación**. PointPC comprueba el estado de los dispositivos al finalizar e indica si Windows pide reiniciar.
@@ -60,8 +60,8 @@ El [servicio de reportes](servicio-reportes/README.md) se despliega por separado
 
 1. Verifica el EXE en Windows y, si dispones del certificado de firma, fírmalo con `tools\Firmar-Lanzador.ps1` antes de empaquetar.
 2. Ejecuta `tools\Empaquetar.ps1 -Exe <ruta a PointPC.exe>`. El script genera `PointPC.exe`, `PointPC-portable.zip` y `PointPC-SHA256.txt` en `release/<etiqueta>/`. Conserva cada compilación final en su carpeta de versión.
-3. Crea el Release de GitHub desde el commit probado de `main` con la etiqueta de esa versión, por ejemplo `v1.0`. Adjunta `PointPC-portable.zip` y `PointPC-SHA256.txt` con esos nombres exactos, copia las notas y marca la publicación como la última versión estable al publicarla.
+3. Crea el Release de GitHub desde el commit probado de `main` con la etiqueta de esa versión, por ejemplo `v1.0`. Adjunta `PointPC.exe`, `PointPC-portable.zip` y `PointPC-SHA256.txt` con esos nombres exactos, copia las notas y marca la publicación como la última versión estable al publicarla.
 
-El índice [`release/latest.json`](release/latest.json) contiene los enlaces permanentes para el sitio web. El enlace de descarga `releases/latest/download/PointPC-portable.zip` se mantiene al pasar de una versión estable a otra. La aplicación consulta la API oficial y muestra los enlaces de la versión concreta que encontró. Cada etiqueta conserva sus propios archivos y huellas en GitHub Releases.
+El índice [`release/latest.json`](release/latest.json) contiene los enlaces permanentes para el sitio web. Los enlaces de descarga `releases/latest/download/PointPC.exe` y `releases/latest/download/PointPC-portable.zip` se mantienen al publicar una nueva versión estable con los mismos nombres de archivo. La aplicación consulta la API oficial y muestra los enlaces de la versión concreta que encontró. Cada etiqueta conserva sus propios archivos y huellas en GitHub Releases.
 
 Proyecto de Eliezer Molina.

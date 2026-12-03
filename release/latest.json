@@ -1,5 +1,6 @@
 {
   "release": "https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest",
+  "exe": "https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest/download/PointPC.exe",
   "portable": "https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest/download/PointPC-portable.zip",
   "sha256": "https://github.com/eltecnologoem/PointPC-by-EliezerMolina/releases/latest/download/PointPC-SHA256.txt",
   "api": "https://api.github.com/repos/eltecnologoem/PointPC-by-EliezerMolina/releases/latest"
